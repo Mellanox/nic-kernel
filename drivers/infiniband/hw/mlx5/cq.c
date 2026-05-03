@@ -1125,7 +1125,7 @@ static int create_cq_kernel(struct mlx5_ib_cq *cq,
 
 	*inlen = MLX5_ST_SZ_BYTES(create_cq_in) +
 		 MLX5_FLD_SZ_BYTES(create_cq_in, pas[0]) *
-		 cq->buf.frag_buf.npages;
+		 cq->buf.frag_buf.num_frags;
 	*cqb = kvzalloc(*inlen, GFP_KERNEL);
 	if (!*cqb) {
 		err = -ENOMEM;
@@ -1137,7 +1137,7 @@ static int create_cq_kernel(struct mlx5_ib_cq *cq,
 
 	cqc = MLX5_ADDR_OF(create_cq_in, *cqb, cq_context);
 	MLX5_SET(cqc, cqc, log_page_size,
-		 cq->buf.frag_buf.page_shift -
+		 cq->buf.frag_buf.log_frag_sz -
 		 MLX5_ADAPTER_PAGE_SHIFT);
 
 	*index = cq_to_mdev(cq)->priv.bfreg.up->index;
