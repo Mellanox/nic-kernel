@@ -72,8 +72,13 @@ static void mlx5e_ipsec_handle_sw_limits(struct work_struct *_work)
 		sa_entry->attrs.drop = true;
 		spin_unlock_bh(&x->lock);
 
-		if (!sa_entry->attrs.tunnel_neigh_pending)
-			mlx5e_accel_ipsec_fs_modify(sa_entry);
+		if (sa_entry->attrs.tunnel_neigh_pending)
+			return;
+		if (mlx5e_accel_ipsec_fs_modify(sa_entry)) {
+			sa_entry->attrs.drop = false;
+			queue_delayed_work(sa_entry->ipsec->wq, &dwork->dwork,
+					   MLX5_IPSEC_RESCHED);
+		}
 		return;
 	}
 
@@ -670,7 +675,7 @@ static int mlx5e_xfrm_validate_state(struct mlx5_core_dev *mdev,
 static void mlx5e_ipsec_modify_state(struct work_struct *_work)
 {
 	struct mlx5e_ipsec_work *work =
-		container_of(_work, struct mlx5e_ipsec_work, work);
+		container_of(_work, struct mlx5e_ipsec_work, work.work);
 	struct mlx5e_ipsec_sa_entry *sa_entry = work->sa_entry;
 	struct mlx5_accel_esp_xfrm_attrs *attrs;
 
@@ -698,11 +703,14 @@ static void mlx5e_ipsec_set_esn_ops(struct mlx5e_ipsec_sa_entry *sa_entry)
 static void mlx5e_ipsec_handle_netdev_event(struct work_struct *_work)
 {
 	struct mlx5e_ipsec_work *work =
-		container_of(_work, struct mlx5e_ipsec_work, work);
+		container_of(_work, struct mlx5e_ipsec_work, work.work);
 	struct mlx5e_ipsec_sa_entry *sa_entry = work->sa_entry;
 	struct mlx5e_ipsec_netevent_data *data = work->data;
 	struct mlx5_accel_esp_xfrm_attrs *attrs;
+	u8 saved_mac[ETH_ALEN] __aligned(2);
 	u8 addr[ETH_ALEN] __aligned(2);
+	bool saved_neigh_pending;
+	u8 *mac;
 
 	attrs = &sa_entry->attrs;
 
@@ -716,16 +724,28 @@ static void mlx5e_ipsec_handle_netdev_event(struct work_struct *_work)
 
 	switch (attrs->dir) {
 	case XFRM_DEV_OFFLOAD_IN:
-		ether_addr_copy(attrs->smac, addr);
+		mac = attrs->smac;
 		break;
 	case XFRM_DEV_OFFLOAD_OUT:
-		ether_addr_copy(attrs->dmac, addr);
+		mac = attrs->dmac;
 		break;
 	default:
 		WARN_ON_ONCE(true);
+		return;
 	}
+
+	saved_neigh_pending = attrs->tunnel_neigh_pending;
+	ether_addr_copy(saved_mac, mac);
+
+	ether_addr_copy(mac, addr);
 	attrs->tunnel_neigh_pending = false;
-	mlx5e_accel_ipsec_fs_modify(sa_entry);
+
+	if (mlx5e_accel_ipsec_fs_modify(sa_entry)) {
+		ether_addr_copy(mac, saved_mac);
+		attrs->tunnel_neigh_pending = saved_neigh_pending;
+		queue_delayed_work(sa_entry->ipsec->wq, &sa_entry->work->work,
+				   MLX5_IPSEC_RESCHED);
+	}
 }
 
 static int mlx5_ipsec_create_work(struct mlx5e_ipsec_sa_entry *sa_entry)
@@ -758,7 +778,7 @@ static int mlx5_ipsec_create_work(struct mlx5e_ipsec_sa_entry *sa_entry)
 		if (!data)
 			goto free_work;
 
-		INIT_WORK(&work->work, mlx5e_ipsec_modify_state);
+		INIT_DELAYED_WORK(&work->work, mlx5e_ipsec_modify_state);
 		break;
 	case XFRM_DEV_OFFLOAD_PACKET:
 		data = kzalloc_obj(struct mlx5e_ipsec_netevent_data);
@@ -767,7 +787,7 @@ static int mlx5_ipsec_create_work(struct mlx5e_ipsec_sa_entry *sa_entry)
 
 		ndata = data;
 		spin_lock_init(&ndata->lock);
-		INIT_WORK(&work->work, mlx5e_ipsec_handle_netdev_event);
+		INIT_DELAYED_WORK(&work->work, mlx5e_ipsec_handle_netdev_event);
 		break;
 	default:
 		break;
@@ -996,7 +1016,7 @@ static void mlx5e_xfrm_free_state(struct net_device *dev, struct xfrm_state *x)
 	cancel_work_sync(&sa_entry->event_work);
 
 	if (sa_entry->work)
-		cancel_work_sync(&sa_entry->work->work);
+		cancel_delayed_work_sync(&sa_entry->work->work);
 
 	if (sa_entry->dwork)
 		cancel_delayed_work_sync(&sa_entry->dwork->dwork);
@@ -1046,7 +1066,7 @@ static int mlx5e_ipsec_netevent_event(struct notifier_block *nb,
 		spin_lock_bh(&data->lock);
 		neigh_ha_snapshot(data->addr, n, sa_entry->dev);
 		spin_unlock_bh(&data->lock);
-		queue_work(ipsec->wq, &sa_entry->work->work);
+		mod_delayed_work(ipsec->wq, &sa_entry->work->work, 0);
 	}
 
 	return NOTIFY_DONE;
@@ -1157,7 +1177,7 @@ static void mlx5e_xfrm_advance_esn_state(struct xfrm_state *x)
 	sa_entry_shadow = work->data;
 	memset(sa_entry_shadow, 0x00, sizeof(*sa_entry_shadow));
 	mlx5e_ipsec_build_accel_xfrm_attrs(sa_entry, &sa_entry_shadow->attrs);
-	queue_work(sa_entry->ipsec->wq, &work->work);
+	queue_delayed_work(sa_entry->ipsec->wq, &work->work, 0);
 }
 
 static void mlx5e_xfrm_update_stats(struct xfrm_state *x)

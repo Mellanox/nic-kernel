@@ -2837,7 +2837,7 @@ err_rx_esw:
 	return err;
 }
 
-void mlx5e_accel_ipsec_fs_modify(struct mlx5e_ipsec_sa_entry *sa_entry)
+int mlx5e_accel_ipsec_fs_modify(struct mlx5e_ipsec_sa_entry *sa_entry)
 {
 	struct mlx5e_ipsec_sa_entry sa_entry_shadow = {};
 	int err;
@@ -2847,13 +2847,14 @@ void mlx5e_accel_ipsec_fs_modify(struct mlx5e_ipsec_sa_entry *sa_entry)
 
 	err = mlx5e_accel_ipsec_fs_add_rule(&sa_entry_shadow);
 	if (err)
-		return;
+		return err;
 
 	spin_lock_bh(&sa_entry->x->lock);
 	swap(sa_entry->ipsec_rule, sa_entry_shadow.ipsec_rule);
 	spin_unlock_bh(&sa_entry->x->lock);
 
 	mlx5e_accel_ipsec_fs_del_rule(&sa_entry_shadow);
+	return 0;
 }
 
 int mlx5e_ipsec_fs_tunnel_allowed(struct mlx5e_ipsec_sa_entry *sa_entry)
