@@ -622,6 +622,36 @@ out:
 }
 EXPORT_SYMBOL_GPL(xfrm_output_resume);
 
+/* Fragments built by ip_do_fragment() carry no MAC header: their data starts
+ * at the network header and the reserved link layer headroom is uninitialized.
+ * HW mangles the hard header for packet offload, so the pushed header is only
+ * a placeholder that the device rewrites. Zero-fill it instead of exposing
+ * uninitialized bytes.
+ */
+static int xfrm_dev_direct_xmit(struct net *net, struct sock *sk,
+				struct sk_buff *skb)
+{
+	unsigned int hlen = skb->dev->hard_header_len;
+	int err;
+
+	err = skb_cow_head(skb, hlen);
+	if (err) {
+		XFRM_INC_STATS(net, LINUX_MIB_XFRMOUTERROR);
+		kfree_skb(skb);
+		return err;
+	}
+
+	memset(__skb_push(skb, hlen), 0, hlen);
+	skb_reset_mac_header(skb);
+	skb_reset_mac_len(skb);
+
+	/* The device still parses the packet by its EtherType */
+	if (hlen >= ETH_HLEN && skb->dev->type == ARPHRD_ETHER)
+		eth_hdr(skb)->h_proto = skb->protocol;
+
+	return dev_queue_xmit(skb);
+}
+
 static int xfrm_dev_direct_output(struct sock *sk, struct xfrm_state *x,
 				  struct sk_buff *skb)
 {
@@ -650,8 +680,7 @@ static int xfrm_dev_direct_output(struct sock *sk, struct xfrm_state *x,
 	 * to netdevice.
 	 */
 	skb->dev = x->xso.dev;
-	__skb_push(skb, skb->dev->hard_header_len);
-	return dev_queue_xmit(skb);
+	return xfrm_dev_direct_xmit(net, sk, skb);
 }
 
 static int xfrm_output2(struct net *net, struct sock *sk, struct sk_buff *skb)
