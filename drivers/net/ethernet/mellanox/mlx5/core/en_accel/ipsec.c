@@ -72,7 +72,8 @@ static void mlx5e_ipsec_handle_sw_limits(struct work_struct *_work)
 		sa_entry->attrs.drop = true;
 		spin_unlock_bh(&x->lock);
 
-		mlx5e_accel_ipsec_fs_modify(sa_entry);
+		if (!sa_entry->attrs.tunnel_neigh_pending)
+			mlx5e_accel_ipsec_fs_modify(sa_entry);
 		return;
 	}
 
@@ -387,7 +388,7 @@ neigh:
 			n = ipv4_neigh_create(netdev, pkey);
 		else
 			n = ipv6_neigh_create(netdev, pkey);
-		attrs->drop = true;
+		attrs->tunnel_neigh_pending = true;
 		if (IS_ERR(n)) {
 			tbl = addrs->family == AF_INET ?
 			      arp_table(dev_net(netdev)) :
@@ -705,6 +706,10 @@ static void mlx5e_ipsec_handle_netdev_event(struct work_struct *_work)
 
 	attrs = &sa_entry->attrs;
 
+	/* Lifetime expiry is terminal, must not rebuild */
+	if (attrs->drop)
+		return;
+
 	spin_lock_bh(&data->lock);
 	ether_addr_copy(addr, data->addr);
 	spin_unlock_bh(&data->lock);
@@ -719,7 +724,7 @@ static void mlx5e_ipsec_handle_netdev_event(struct work_struct *_work)
 	default:
 		WARN_ON_ONCE(true);
 	}
-	attrs->drop = false;
+	attrs->tunnel_neigh_pending = false;
 	mlx5e_accel_ipsec_fs_modify(sa_entry);
 }
 

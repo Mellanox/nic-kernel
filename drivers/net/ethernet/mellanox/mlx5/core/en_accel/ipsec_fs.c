@@ -2038,6 +2038,11 @@ err_add_status_pass_rule:
 	return err;
 }
 
+static bool ipsec_rule_is_drop(const struct mlx5_accel_esp_xfrm_attrs *attrs)
+{
+	return attrs->drop || attrs->tunnel_neigh_pending;
+}
+
 static int rx_add_rule(struct mlx5e_ipsec_sa_entry *sa_entry)
 {
 	struct mlx5_accel_esp_xfrm_attrs *attrs = &sa_entry->attrs;
@@ -2069,7 +2074,7 @@ static int rx_add_rule(struct mlx5e_ipsec_sa_entry *sa_entry)
 		setup_fte_esp(spec);
 	setup_fte_no_frags(spec);
 
-	if (!attrs->drop) {
+	if (!ipsec_rule_is_drop(attrs)) {
 		if (rx != ipsec->rx_esw)
 			err = setup_modify_header(ipsec, attrs->type,
 						  sa_entry->ipsec_obj_id | BIT(31),
@@ -2098,7 +2103,7 @@ static int rx_add_rule(struct mlx5e_ipsec_sa_entry *sa_entry)
 	 * updates.
 	 */
 	flow_act.action |= MLX5_FLOW_CONTEXT_ACTION_CRYPTO_DECRYPT;
-	if (attrs->drop) {
+	if (ipsec_rule_is_drop(attrs)) {
 		flow_act.action |= MLX5_FLOW_CONTEXT_ACTION_DROP;
 		rule = mlx5_add_flow_rules(rx->ft.sa, spec, &flow_act, NULL, 0);
 	} else {
@@ -2213,7 +2218,7 @@ static int tx_add_rule(struct mlx5e_ipsec_sa_entry *sa_entry)
 	flow_act.flags |= FLOW_ACT_NO_APPEND;
 	flow_act.action |= MLX5_FLOW_CONTEXT_ACTION_CRYPTO_ENCRYPT |
 			   MLX5_FLOW_CONTEXT_ACTION_COUNT;
-	if (attrs->drop)
+	if (ipsec_rule_is_drop(attrs))
 		flow_act.action |= MLX5_FLOW_CONTEXT_ACTION_DROP;
 	else
 		flow_act.action |= MLX5_FLOW_CONTEXT_ACTION_FWD_DEST;

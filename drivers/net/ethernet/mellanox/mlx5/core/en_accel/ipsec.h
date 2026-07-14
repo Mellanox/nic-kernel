@@ -107,6 +107,8 @@ struct mlx5_accel_esp_xfrm_attrs {
 	u8 type : 2;
 	u8 drop : 1;
 	u8 encap : 1;
+	/* Separate storage: concurrent rmw would clobber the drop flag. */
+	bool tunnel_neigh_pending;
 	struct mlx5_replay_esn replay_esn;
 	u32 authsize;
 	u32 reqid;
