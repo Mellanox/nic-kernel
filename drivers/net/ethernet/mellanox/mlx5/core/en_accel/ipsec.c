@@ -677,11 +677,8 @@ static void mlx5e_ipsec_modify_state(struct work_struct *_work)
 	struct mlx5e_ipsec_work *work =
 		container_of(_work, struct mlx5e_ipsec_work, work.work);
 	struct mlx5e_ipsec_sa_entry *sa_entry = work->sa_entry;
-	struct mlx5_accel_esp_xfrm_attrs *attrs;
 
-	attrs = &((struct mlx5e_ipsec_sa_entry *)work->data)->attrs;
-
-	mlx5_accel_esp_modify_xfrm(sa_entry, attrs);
+	mlx5_accel_esp_modify_xfrm(sa_entry, work->data);
 }
 
 static void mlx5e_ipsec_set_esn_ops(struct mlx5e_ipsec_sa_entry *sa_entry)
@@ -774,7 +771,7 @@ static int mlx5_ipsec_create_work(struct mlx5e_ipsec_sa_entry *sa_entry)
 
 	switch (x->xso.type) {
 	case XFRM_DEV_OFFLOAD_CRYPTO:
-		data = kzalloc_obj(*sa_entry);
+		data = kzalloc_obj(struct mlx5_accel_esp_xfrm_attrs);
 		if (!data)
 			goto free_work;
 
@@ -1167,16 +1164,13 @@ static void mlx5e_xfrm_advance_esn_state(struct xfrm_state *x)
 {
 	struct mlx5e_ipsec_sa_entry *sa_entry = to_ipsec_sa_entry(x);
 	struct mlx5e_ipsec_work *work = sa_entry->work;
-	struct mlx5e_ipsec_sa_entry *sa_entry_shadow;
 	bool need_update;
 
 	need_update = mlx5e_ipsec_update_esn_state(sa_entry);
 	if (!need_update)
 		return;
 
-	sa_entry_shadow = work->data;
-	memset(sa_entry_shadow, 0x00, sizeof(*sa_entry_shadow));
-	mlx5e_ipsec_build_accel_xfrm_attrs(sa_entry, &sa_entry_shadow->attrs);
+	mlx5e_ipsec_build_accel_xfrm_attrs(sa_entry, work->data);
 	queue_delayed_work(sa_entry->ipsec->wq, &work->work, 0);
 }
 
