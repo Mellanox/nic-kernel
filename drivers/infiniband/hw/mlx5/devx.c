@@ -16,6 +16,7 @@
 #include <rdma/ib_ucaps.h>
 #include "mlx5_ib.h"
 #include "devx.h"
+#include "devx_accessors.h"
 #include "qp.h"
 #include <linux/xarray.h>
 
@@ -111,8 +112,7 @@ struct devx_umem {
 };
 
 struct devx_umem_reg_cmd {
-	void				*in;
-	u32				inlen;
+	struct devx_in			in;
 	u32				out[MLX5_ST_SZ_DW(create_umem_out)];
 };
 
@@ -156,7 +156,7 @@ int mlx5_ib_devx_create(struct mlx5_ib_dev *dev, struct mlx5_core_dev *mdev,
 	if (!MLX5_CAP_GEN(mdev, log_max_uctx))
 		return -EINVAL;
 
-	uctx = MLX5_ADDR_OF(create_uctx_in, in, uctx);
+	uctx = DEVX_ADDR_OF(DEVX_KERNEL, in, create_uctx_in, uctx);
 	if (is_user &&
 	    (MLX5_CAP_GEN(mdev, uctx_cap) & MLX5_UCTX_CAP_RAW_TX) &&
 	    rdma_dev_has_raw_cap(&dev->ib_dev))
@@ -173,14 +173,15 @@ int mlx5_ib_devx_create(struct mlx5_ib_dev *dev, struct mlx5_core_dev *mdev,
 			return err;
 	}
 
-	MLX5_SET(create_uctx_in, in, opcode, MLX5_CMD_OP_CREATE_UCTX);
-	MLX5_SET(uctx, uctx, cap, cap);
+	DEVX_SET(DEVX_KERNEL, in, create_uctx_in, opcode,
+		 MLX5_CMD_OP_CREATE_UCTX);
+	DEVX_SET(DEVX_KERNEL, uctx, uctx, cap, cap);
 
 	err = mlx5_cmd_exec(mdev, in, sizeof(in), out, sizeof(out));
 	if (err)
 		return err;
 
-	uid = MLX5_GET(create_uctx_out, out, uid);
+	uid = DEVX_GET(DEVX_KERNEL, out, create_uctx_out, uid);
 	return uid;
 }
 
@@ -189,8 +190,9 @@ void mlx5_ib_devx_destroy(struct mlx5_core_dev *mdev, u16 uid)
 	u32 in[MLX5_ST_SZ_DW(destroy_uctx_in)] = {};
 	u32 out[MLX5_ST_SZ_DW(destroy_uctx_out)] = {};
 
-	MLX5_SET(destroy_uctx_in, in, opcode, MLX5_CMD_OP_DESTROY_UCTX);
-	MLX5_SET(destroy_uctx_in, in, uid, uid);
+	DEVX_SET(DEVX_KERNEL, in, destroy_uctx_in, opcode,
+		 MLX5_CMD_OP_DESTROY_UCTX);
+	DEVX_SET(DEVX_KERNEL, in, destroy_uctx_in, uid, uid);
 
 	mlx5_cmd_exec(mdev, in, sizeof(in), out, sizeof(out));
 }
@@ -312,7 +314,8 @@ static u16 get_event_obj_type(unsigned long event_type, struct mlx5_eqe *eqe)
 	case MLX5_EVENT_TYPE_DCT_KEY_VIOLATION:
 		return MLX5_EVENT_QUEUE_TYPE_DCT;
 	default:
-		return MLX5_GET(affiliated_event_header, &eqe->data, obj_type);
+		return DEVX_GET(DEVX_KERNEL, &eqe->data,
+				affiliated_event_header, obj_type);
 	}
 }
 
@@ -331,233 +334,278 @@ static u64 get_enc_obj_id(u32 opcode, u32 obj_id)
 	return ((u64)opcode << 32) | obj_id;
 }
 
-static u64 devx_get_obj_id(const void *in)
+static u64 devx_get_obj_id(struct devx_in *in)
 {
-	u16 opcode = MLX5_GET(general_obj_in_cmd_hdr, in, opcode);
+	u16 opcode = DEVX_GET(DEVX_IN, in, general_obj_in_cmd_hdr, opcode);
 	u64 obj_id;
 
 	switch (opcode) {
 	case MLX5_CMD_OP_MODIFY_GENERAL_OBJECT:
 	case MLX5_CMD_OP_QUERY_GENERAL_OBJECT:
 		obj_id = get_enc_obj_id(MLX5_CMD_OP_CREATE_GENERAL_OBJECT |
-					MLX5_GET(general_obj_in_cmd_hdr, in,
+					DEVX_GET(DEVX_IN, in,
+						 general_obj_in_cmd_hdr,
 						 obj_type) << 16,
-					MLX5_GET(general_obj_in_cmd_hdr, in,
+					DEVX_GET(DEVX_IN, in,
+						 general_obj_in_cmd_hdr,
 						 obj_id));
 		break;
 	case MLX5_CMD_OP_QUERY_MKEY:
 		obj_id = get_enc_obj_id(MLX5_CMD_OP_CREATE_MKEY,
-					MLX5_GET(query_mkey_in, in,
+					DEVX_GET(DEVX_IN, in, query_mkey_in,
 						 mkey_index));
 		break;
 	case MLX5_CMD_OP_QUERY_CQ:
 		obj_id = get_enc_obj_id(MLX5_CMD_OP_CREATE_CQ,
-					MLX5_GET(query_cq_in, in, cqn));
+					DEVX_GET(DEVX_IN, in, query_cq_in,
+						 cqn));
 		break;
 	case MLX5_CMD_OP_MODIFY_CQ:
 		obj_id = get_enc_obj_id(MLX5_CMD_OP_CREATE_CQ,
-					MLX5_GET(modify_cq_in, in, cqn));
+					DEVX_GET(DEVX_IN, in, modify_cq_in,
+						 cqn));
 		break;
 	case MLX5_CMD_OP_QUERY_SQ:
 		obj_id = get_enc_obj_id(MLX5_CMD_OP_CREATE_SQ,
-					MLX5_GET(query_sq_in, in, sqn));
+					DEVX_GET(DEVX_IN, in, query_sq_in,
+						 sqn));
 		break;
 	case MLX5_CMD_OP_MODIFY_SQ:
 		obj_id = get_enc_obj_id(MLX5_CMD_OP_CREATE_SQ,
-					MLX5_GET(modify_sq_in, in, sqn));
+					DEVX_GET(DEVX_IN, in, modify_sq_in,
+						 sqn));
 		break;
 	case MLX5_CMD_OP_QUERY_RQ:
 		obj_id = get_enc_obj_id(MLX5_CMD_OP_CREATE_RQ,
-					MLX5_GET(query_rq_in, in, rqn));
+					DEVX_GET(DEVX_IN, in, query_rq_in,
+						 rqn));
 		break;
 	case MLX5_CMD_OP_MODIFY_RQ:
 		obj_id = get_enc_obj_id(MLX5_CMD_OP_CREATE_RQ,
-					MLX5_GET(modify_rq_in, in, rqn));
+					DEVX_GET(DEVX_IN, in, modify_rq_in,
+						 rqn));
 		break;
 	case MLX5_CMD_OP_QUERY_RMP:
 		obj_id = get_enc_obj_id(MLX5_CMD_OP_CREATE_RMP,
-					MLX5_GET(query_rmp_in, in, rmpn));
+					DEVX_GET(DEVX_IN, in, query_rmp_in,
+						 rmpn));
 		break;
 	case MLX5_CMD_OP_MODIFY_RMP:
 		obj_id = get_enc_obj_id(MLX5_CMD_OP_CREATE_RMP,
-					MLX5_GET(modify_rmp_in, in, rmpn));
+					DEVX_GET(DEVX_IN, in, modify_rmp_in,
+						 rmpn));
 		break;
 	case MLX5_CMD_OP_QUERY_RQT:
 		obj_id = get_enc_obj_id(MLX5_CMD_OP_CREATE_RQT,
-					MLX5_GET(query_rqt_in, in, rqtn));
+					DEVX_GET(DEVX_IN, in, query_rqt_in,
+						 rqtn));
 		break;
 	case MLX5_CMD_OP_MODIFY_RQT:
 		obj_id = get_enc_obj_id(MLX5_CMD_OP_CREATE_RQT,
-					MLX5_GET(modify_rqt_in, in, rqtn));
+					DEVX_GET(DEVX_IN, in, modify_rqt_in,
+						 rqtn));
 		break;
 	case MLX5_CMD_OP_QUERY_TIR:
 		obj_id = get_enc_obj_id(MLX5_CMD_OP_CREATE_TIR,
-					MLX5_GET(query_tir_in, in, tirn));
+					DEVX_GET(DEVX_IN, in, query_tir_in,
+						 tirn));
 		break;
 	case MLX5_CMD_OP_MODIFY_TIR:
 		obj_id = get_enc_obj_id(MLX5_CMD_OP_CREATE_TIR,
-					MLX5_GET(modify_tir_in, in, tirn));
+					DEVX_GET(DEVX_IN, in, modify_tir_in,
+						 tirn));
 		break;
 	case MLX5_CMD_OP_QUERY_TIS:
 		obj_id = get_enc_obj_id(MLX5_CMD_OP_CREATE_TIS,
-					MLX5_GET(query_tis_in, in, tisn));
+					DEVX_GET(DEVX_IN, in, query_tis_in,
+						 tisn));
 		break;
 	case MLX5_CMD_OP_MODIFY_TIS:
 		obj_id = get_enc_obj_id(MLX5_CMD_OP_CREATE_TIS,
-					MLX5_GET(modify_tis_in, in, tisn));
+					DEVX_GET(DEVX_IN, in, modify_tis_in,
+						 tisn));
 		break;
 	case MLX5_CMD_OP_QUERY_FLOW_TABLE:
 		obj_id = get_enc_obj_id(MLX5_CMD_OP_CREATE_FLOW_TABLE,
-					MLX5_GET(query_flow_table_in, in,
+					DEVX_GET(DEVX_IN, in,
+						 query_flow_table_in,
 						 table_id));
 		break;
 	case MLX5_CMD_OP_MODIFY_FLOW_TABLE:
 		obj_id = get_enc_obj_id(MLX5_CMD_OP_CREATE_FLOW_TABLE,
-					MLX5_GET(modify_flow_table_in, in,
+					DEVX_GET(DEVX_IN, in,
+						 modify_flow_table_in,
 						 table_id));
 		break;
 	case MLX5_CMD_OP_QUERY_FLOW_GROUP:
 		obj_id = get_enc_obj_id(MLX5_CMD_OP_CREATE_FLOW_GROUP,
-					MLX5_GET(query_flow_group_in, in,
+					DEVX_GET(DEVX_IN, in,
+						 query_flow_group_in,
 						 group_id));
 		break;
 	case MLX5_CMD_OP_QUERY_FLOW_TABLE_ENTRY:
 		obj_id = get_enc_obj_id(MLX5_CMD_OP_SET_FLOW_TABLE_ENTRY,
-					MLX5_GET(query_fte_in, in,
+					DEVX_GET(DEVX_IN, in, query_fte_in,
 						 flow_index));
 		break;
 	case MLX5_CMD_OP_SET_FLOW_TABLE_ENTRY:
 		obj_id = get_enc_obj_id(MLX5_CMD_OP_SET_FLOW_TABLE_ENTRY,
-					MLX5_GET(set_fte_in, in, flow_index));
+					DEVX_GET(DEVX_IN, in, set_fte_in,
+						 flow_index));
 		break;
 	case MLX5_CMD_OP_QUERY_Q_COUNTER:
 		obj_id = get_enc_obj_id(MLX5_CMD_OP_ALLOC_Q_COUNTER,
-					MLX5_GET(query_q_counter_in, in,
+					DEVX_GET(DEVX_IN, in,
+						 query_q_counter_in,
 						 counter_set_id));
 		break;
 	case MLX5_CMD_OP_QUERY_FLOW_COUNTER:
 		obj_id = get_enc_obj_id(MLX5_CMD_OP_ALLOC_FLOW_COUNTER,
-					MLX5_GET(query_flow_counter_in, in,
+					DEVX_GET(DEVX_IN, in,
+						 query_flow_counter_in,
 						 flow_counter_id));
 		break;
 	case MLX5_CMD_OP_QUERY_MODIFY_HEADER_CONTEXT:
 		obj_id = get_enc_obj_id(MLX5_CMD_OP_ALLOC_MODIFY_HEADER_CONTEXT,
-					MLX5_GET(query_modify_header_context_in,
-						 in, modify_header_id));
+					DEVX_GET(DEVX_IN, in,
+						 query_modify_header_context_in,
+						 modify_header_id));
 		break;
 	case MLX5_CMD_OP_QUERY_SCHEDULING_ELEMENT:
 		obj_id = get_enc_obj_id(MLX5_CMD_OP_CREATE_SCHEDULING_ELEMENT,
-					MLX5_GET(query_scheduling_element_in,
-						 in, scheduling_element_id));
+					DEVX_GET(DEVX_IN, in,
+						 query_scheduling_element_in,
+						 scheduling_element_id));
 		break;
 	case MLX5_CMD_OP_MODIFY_SCHEDULING_ELEMENT:
 		obj_id = get_enc_obj_id(MLX5_CMD_OP_CREATE_SCHEDULING_ELEMENT,
-					MLX5_GET(modify_scheduling_element_in,
-						 in, scheduling_element_id));
+					DEVX_GET(DEVX_IN, in,
+						 modify_scheduling_element_in,
+						 scheduling_element_id));
 		break;
 	case MLX5_CMD_OP_ADD_VXLAN_UDP_DPORT:
 		obj_id = get_enc_obj_id(MLX5_CMD_OP_ADD_VXLAN_UDP_DPORT,
-					MLX5_GET(add_vxlan_udp_dport_in, in,
+					DEVX_GET(DEVX_IN, in,
+						 add_vxlan_udp_dport_in,
 						 vxlan_udp_port));
 		break;
 	case MLX5_CMD_OP_QUERY_L2_TABLE_ENTRY:
 		obj_id = get_enc_obj_id(MLX5_CMD_OP_SET_L2_TABLE_ENTRY,
-					MLX5_GET(query_l2_table_entry_in, in,
+					DEVX_GET(DEVX_IN, in,
+						 query_l2_table_entry_in,
 						 table_index));
 		break;
 	case MLX5_CMD_OP_SET_L2_TABLE_ENTRY:
 		obj_id = get_enc_obj_id(MLX5_CMD_OP_SET_L2_TABLE_ENTRY,
-					MLX5_GET(set_l2_table_entry_in, in,
+					DEVX_GET(DEVX_IN, in,
+						 set_l2_table_entry_in,
 						 table_index));
 		break;
 	case MLX5_CMD_OP_QUERY_QP:
 		obj_id = get_enc_obj_id(MLX5_CMD_OP_CREATE_QP,
-					MLX5_GET(query_qp_in, in, qpn));
+					DEVX_GET(DEVX_IN, in, query_qp_in,
+						 qpn));
 		break;
 	case MLX5_CMD_OP_RST2INIT_QP:
 		obj_id = get_enc_obj_id(MLX5_CMD_OP_CREATE_QP,
-					MLX5_GET(rst2init_qp_in, in, qpn));
+					DEVX_GET(DEVX_IN, in, rst2init_qp_in,
+						 qpn));
 		break;
 	case MLX5_CMD_OP_INIT2INIT_QP:
 		obj_id = get_enc_obj_id(MLX5_CMD_OP_CREATE_QP,
-					MLX5_GET(init2init_qp_in, in, qpn));
+					DEVX_GET(DEVX_IN, in, init2init_qp_in,
+						 qpn));
 		break;
 	case MLX5_CMD_OP_INIT2RTR_QP:
 		obj_id = get_enc_obj_id(MLX5_CMD_OP_CREATE_QP,
-					MLX5_GET(init2rtr_qp_in, in, qpn));
+					DEVX_GET(DEVX_IN, in, init2rtr_qp_in,
+						 qpn));
 		break;
 	case MLX5_CMD_OP_RTR2RTS_QP:
 		obj_id = get_enc_obj_id(MLX5_CMD_OP_CREATE_QP,
-					MLX5_GET(rtr2rts_qp_in, in, qpn));
+					DEVX_GET(DEVX_IN, in, rtr2rts_qp_in,
+						 qpn));
 		break;
 	case MLX5_CMD_OP_RTS2RTS_QP:
 		obj_id = get_enc_obj_id(MLX5_CMD_OP_CREATE_QP,
-					MLX5_GET(rts2rts_qp_in, in, qpn));
+					DEVX_GET(DEVX_IN, in, rts2rts_qp_in,
+						 qpn));
 		break;
 	case MLX5_CMD_OP_SQERR2RTS_QP:
 		obj_id = get_enc_obj_id(MLX5_CMD_OP_CREATE_QP,
-					MLX5_GET(sqerr2rts_qp_in, in, qpn));
+					DEVX_GET(DEVX_IN, in, sqerr2rts_qp_in,
+						 qpn));
 		break;
 	case MLX5_CMD_OP_2ERR_QP:
 		obj_id = get_enc_obj_id(MLX5_CMD_OP_CREATE_QP,
-					MLX5_GET(qp_2err_in, in, qpn));
+					DEVX_GET(DEVX_IN, in, qp_2err_in,
+						 qpn));
 		break;
 	case MLX5_CMD_OP_2RST_QP:
 		obj_id = get_enc_obj_id(MLX5_CMD_OP_CREATE_QP,
-					MLX5_GET(qp_2rst_in, in, qpn));
+					DEVX_GET(DEVX_IN, in, qp_2rst_in,
+						 qpn));
 		break;
 	case MLX5_CMD_OP_QUERY_DCT:
 		obj_id = get_enc_obj_id(MLX5_CMD_OP_CREATE_DCT,
-					MLX5_GET(query_dct_in, in, dctn));
+					DEVX_GET(DEVX_IN, in, query_dct_in,
+						 dctn));
 		break;
 	case MLX5_CMD_OP_QUERY_XRQ:
 	case MLX5_CMD_OP_QUERY_XRQ_DC_PARAMS_ENTRY:
 	case MLX5_CMD_OP_QUERY_XRQ_ERROR_PARAMS:
 		obj_id = get_enc_obj_id(MLX5_CMD_OP_CREATE_XRQ,
-					MLX5_GET(query_xrq_in, in, xrqn));
+					DEVX_GET(DEVX_IN, in, query_xrq_in,
+						 xrqn));
 		break;
 	case MLX5_CMD_OP_QUERY_XRC_SRQ:
 		obj_id = get_enc_obj_id(MLX5_CMD_OP_CREATE_XRC_SRQ,
-					MLX5_GET(query_xrc_srq_in, in,
+					DEVX_GET(DEVX_IN, in, query_xrc_srq_in,
 						 xrc_srqn));
 		break;
 	case MLX5_CMD_OP_ARM_XRC_SRQ:
 		obj_id = get_enc_obj_id(MLX5_CMD_OP_CREATE_XRC_SRQ,
-					MLX5_GET(arm_xrc_srq_in, in, xrc_srqn));
+					DEVX_GET(DEVX_IN, in, arm_xrc_srq_in,
+						 xrc_srqn));
 		break;
 	case MLX5_CMD_OP_QUERY_SRQ:
 		obj_id = get_enc_obj_id(MLX5_CMD_OP_CREATE_SRQ,
-					MLX5_GET(query_srq_in, in, srqn));
+					DEVX_GET(DEVX_IN, in, query_srq_in,
+						 srqn));
 		break;
 	case MLX5_CMD_OP_ARM_RQ:
 		obj_id = get_enc_obj_id(MLX5_CMD_OP_CREATE_RQ,
-					MLX5_GET(arm_rq_in, in, srq_number));
+					DEVX_GET(DEVX_IN, in, arm_rq_in,
+						 srq_number));
 		break;
 	case MLX5_CMD_OP_ARM_DCT_FOR_KEY_VIOLATION:
 		obj_id = get_enc_obj_id(MLX5_CMD_OP_CREATE_DCT,
-					MLX5_GET(drain_dct_in, in, dctn));
+					DEVX_GET(DEVX_IN, in, drain_dct_in,
+						 dctn));
 		break;
 	case MLX5_CMD_OP_ARM_XRQ:
 	case MLX5_CMD_OP_SET_XRQ_DC_PARAMS_ENTRY:
 	case MLX5_CMD_OP_RELEASE_XRQ_ERROR:
 	case MLX5_CMD_OP_MODIFY_XRQ:
 		obj_id = get_enc_obj_id(MLX5_CMD_OP_CREATE_XRQ,
-					MLX5_GET(arm_xrq_in, in, xrqn));
+					DEVX_GET(DEVX_IN, in, arm_xrq_in,
+						 xrqn));
 		break;
 	case MLX5_CMD_OP_QUERY_PACKET_REFORMAT_CONTEXT:
 		obj_id = get_enc_obj_id
 				(MLX5_CMD_OP_ALLOC_PACKET_REFORMAT_CONTEXT,
-				 MLX5_GET(query_packet_reformat_context_in,
-					  in, packet_reformat_id));
+				 DEVX_GET(DEVX_IN, in,
+					  query_packet_reformat_context_in,
+					  packet_reformat_id));
 		break;
 	default:
 		obj_id = 0;
 	}
 
-	return obj_id;
+	return in->err ? 0 : obj_id;
 }
 
-static bool devx_is_valid_obj_id(struct ib_uobject *uobj, const void *in)
+static bool devx_is_valid_obj_id(struct ib_uobject *uobj, struct devx_in *in)
 {
 	u64 obj_id = devx_get_obj_id(in);
 
@@ -634,7 +682,8 @@ static bool devx_is_valid_obj_id(struct ib_uobject *uobj, const void *in)
 
 	case MLX5_IB_OBJECT_DEVX_OBJ:
 	{
-		u16 opcode = MLX5_GET(general_obj_in_cmd_hdr, in, opcode);
+		u16 opcode = DEVX_GET(DEVX_IN, in, general_obj_in_cmd_hdr,
+				      opcode);
 		struct devx_obj *devx_uobj = uobj->object;
 
 		if (opcode == MLX5_CMD_OP_QUERY_FLOW_COUNTER &&
@@ -654,100 +703,72 @@ static bool devx_is_valid_obj_id(struct ib_uobject *uobj, const void *in)
 	}
 }
 
-static void devx_set_umem_valid(const void *in)
+static void devx_set_umem_valid(struct devx_in *in)
 {
-	u16 opcode = MLX5_GET(general_obj_in_cmd_hdr, in, opcode);
+	u16 opcode = DEVX_GET(DEVX_IN, in, general_obj_in_cmd_hdr, opcode);
 
 	switch (opcode) {
 	case MLX5_CMD_OP_CREATE_MKEY:
-		MLX5_SET(create_mkey_in, in, mkey_umem_valid, 1);
+		DEVX_SET(DEVX_IN, in, create_mkey_in, mkey_umem_valid, 1);
 		break;
 	case MLX5_CMD_OP_CREATE_CQ:
-	{
-		void *cqc;
-
-		MLX5_SET(create_cq_in, in, cq_umem_valid, 1);
-		cqc = MLX5_ADDR_OF(create_cq_in, in, cq_context);
-		MLX5_SET(cqc, cqc, dbr_umem_valid, 1);
+		DEVX_SET(DEVX_IN, in, create_cq_in, cq_umem_valid, 1);
+		DEVX_SET(DEVX_IN, in,
+			 create_cq_in, cq_context.dbr_umem_valid, 1);
 		break;
-	}
 	case MLX5_CMD_OP_CREATE_QP:
-	{
-		void *qpc;
-
-		qpc = MLX5_ADDR_OF(create_qp_in, in, qpc);
-		MLX5_SET(qpc, qpc, dbr_umem_valid, 1);
-		MLX5_SET(create_qp_in, in, wq_umem_valid, 1);
+		DEVX_SET(DEVX_IN, in,
+			 create_qp_in, qpc.dbr_umem_valid, 1);
+		DEVX_SET(DEVX_IN, in, create_qp_in, wq_umem_valid, 1);
 		break;
-	}
 
 	case MLX5_CMD_OP_CREATE_RQ:
-	{
-		void *rqc, *wq;
-
-		rqc = MLX5_ADDR_OF(create_rq_in, in, ctx);
-		wq  = MLX5_ADDR_OF(rqc, rqc, wq);
-		MLX5_SET(wq, wq, dbr_umem_valid, 1);
-		MLX5_SET(wq, wq, wq_umem_valid, 1);
+		DEVX_SET(DEVX_IN, in,
+			 create_rq_in, ctx.wq.dbr_umem_valid, 1);
+		DEVX_SET(DEVX_IN, in,
+			 create_rq_in, ctx.wq.wq_umem_valid, 1);
 		break;
-	}
 
 	case MLX5_CMD_OP_CREATE_SQ:
-	{
-		void *sqc, *wq;
-
-		sqc = MLX5_ADDR_OF(create_sq_in, in, ctx);
-		wq = MLX5_ADDR_OF(sqc, sqc, wq);
-		MLX5_SET(wq, wq, dbr_umem_valid, 1);
-		MLX5_SET(wq, wq, wq_umem_valid, 1);
+		DEVX_SET(DEVX_IN, in,
+			 create_sq_in, ctx.wq.dbr_umem_valid, 1);
+		DEVX_SET(DEVX_IN, in,
+			 create_sq_in, ctx.wq.wq_umem_valid, 1);
 		break;
-	}
 
 	case MLX5_CMD_OP_MODIFY_CQ:
-		MLX5_SET(modify_cq_in, in, cq_umem_valid, 1);
+		DEVX_SET(DEVX_IN, in, modify_cq_in, cq_umem_valid, 1);
 		break;
 
 	case MLX5_CMD_OP_CREATE_RMP:
-	{
-		void *rmpc, *wq;
-
-		rmpc = MLX5_ADDR_OF(create_rmp_in, in, ctx);
-		wq = MLX5_ADDR_OF(rmpc, rmpc, wq);
-		MLX5_SET(wq, wq, dbr_umem_valid, 1);
-		MLX5_SET(wq, wq, wq_umem_valid, 1);
+		DEVX_SET(DEVX_IN, in,
+			 create_rmp_in, ctx.wq.dbr_umem_valid, 1);
+		DEVX_SET(DEVX_IN, in,
+			 create_rmp_in, ctx.wq.wq_umem_valid, 1);
 		break;
-	}
 
 	case MLX5_CMD_OP_CREATE_XRQ:
-	{
-		void *xrqc, *wq;
-
-		xrqc = MLX5_ADDR_OF(create_xrq_in, in, xrq_context);
-		wq = MLX5_ADDR_OF(xrqc, xrqc, wq);
-		MLX5_SET(wq, wq, dbr_umem_valid, 1);
-		MLX5_SET(wq, wq, wq_umem_valid, 1);
+		DEVX_SET(DEVX_IN, in, create_xrq_in,
+			 xrq_context.wq.dbr_umem_valid, 1);
+		DEVX_SET(DEVX_IN, in, create_xrq_in,
+			 xrq_context.wq.wq_umem_valid, 1);
 		break;
-	}
 
 	case MLX5_CMD_OP_CREATE_XRC_SRQ:
-	{
-		void *xrc_srqc;
-
-		MLX5_SET(create_xrc_srq_in, in, xrc_srq_umem_valid, 1);
-		xrc_srqc = MLX5_ADDR_OF(create_xrc_srq_in, in,
-					xrc_srq_context_entry);
-		MLX5_SET(xrc_srqc, xrc_srqc, dbr_umem_valid, 1);
+		DEVX_SET(DEVX_IN, in, create_xrc_srq_in,
+			 xrc_srq_umem_valid, 1);
+		DEVX_SET(DEVX_IN, in, create_xrc_srq_in,
+			 xrc_srq_context_entry.dbr_umem_valid, 1);
 		break;
-	}
 
 	default:
 		return;
 	}
 }
 
-static bool devx_is_obj_create_cmd(const void *in, u16 *opcode)
+static bool devx_is_obj_create_cmd(struct devx_in *in, u16 *opcode)
 {
-	*opcode = MLX5_GET(general_obj_in_cmd_hdr, in, opcode);
+	*opcode = DEVX_GET(DEVX_IN, in, general_obj_in_cmd_hdr, opcode);
 
 	switch (*opcode) {
 	case MLX5_CMD_OP_CREATE_GENERAL_OBJECT:
@@ -780,14 +801,15 @@ static bool devx_is_obj_create_cmd(const void *in, u16 *opcode)
 		return true;
 	case MLX5_CMD_OP_SET_FLOW_TABLE_ENTRY:
 	{
-		u16 op_mod = MLX5_GET(set_fte_in, in, op_mod);
-		if (op_mod == 0)
+		u16 op_mod = DEVX_GET(DEVX_IN, in, set_fte_in, op_mod);
+
+		if (!in->err && op_mod == 0)
 			return true;
 		return false;
 	}
 	case MLX5_CMD_OP_CREATE_PSV:
 	{
-		u8 num_psv = MLX5_GET(create_psv_in, in, num_psv);
+		u8 num_psv = DEVX_GET(DEVX_IN, in, create_psv_in, num_psv);
 
 		if (num_psv == 1)
 			return true;
@@ -798,9 +820,9 @@ static bool devx_is_obj_create_cmd(const void *in, u16 *opcode)
 	}
 }
 
-static bool devx_is_obj_modify_cmd(const void *in)
+static bool devx_is_obj_modify_cmd(struct devx_in *in)
 {
-	u16 opcode = MLX5_GET(general_obj_in_cmd_hdr, in, opcode);
+	u16 opcode = DEVX_GET(DEVX_IN, in, general_obj_in_cmd_hdr, opcode);
 
 	switch (opcode) {
 	case MLX5_CMD_OP_MODIFY_GENERAL_OBJECT:
@@ -833,7 +855,7 @@ static bool devx_is_obj_modify_cmd(const void *in)
 		return true;
 	case MLX5_CMD_OP_SET_FLOW_TABLE_ENTRY:
 	{
-		u16 op_mod = MLX5_GET(set_fte_in, in, op_mod);
+		u16 op_mod = DEVX_GET(DEVX_IN, in, set_fte_in, op_mod);
 
 		if (op_mod == 1)
 			return true;
@@ -844,9 +866,9 @@ static bool devx_is_obj_modify_cmd(const void *in)
 	}
 }
 
-static bool devx_is_obj_query_cmd(const void *in)
+static bool devx_is_obj_query_cmd(struct devx_in *in)
 {
-	u16 opcode = MLX5_GET(general_obj_in_cmd_hdr, in, opcode);
+	u16 opcode = DEVX_GET(DEVX_IN, in, general_obj_in_cmd_hdr, opcode);
 
 	switch (opcode) {
 	case MLX5_CMD_OP_QUERY_GENERAL_OBJECT:
@@ -880,9 +902,9 @@ static bool devx_is_obj_query_cmd(const void *in)
 	}
 }
 
-static bool devx_is_whitelist_cmd(void *in)
+static bool devx_is_whitelist_cmd(struct devx_in *in)
 {
-	u16 opcode = MLX5_GET(general_obj_in_cmd_hdr, in, opcode);
+	u16 opcode = DEVX_GET(DEVX_IN, in, general_obj_in_cmd_hdr, opcode);
 
 	switch (opcode) {
 	case MLX5_CMD_OP_QUERY_HCA_CAP:
@@ -895,9 +917,9 @@ static bool devx_is_whitelist_cmd(void *in)
 	}
 }
 
-static int devx_get_uid(struct mlx5_ib_ucontext *c, void *cmd_in)
+static int devx_get_uid(struct mlx5_ib_ucontext *c, struct devx_in *in)
 {
-	if (devx_is_whitelist_cmd(cmd_in)) {
+	if (devx_is_whitelist_cmd(in)) {
 		struct mlx5_ib_dev *dev;
 
 		if (c->devx_uid)
@@ -916,13 +938,13 @@ static int devx_get_uid(struct mlx5_ib_ucontext *c, void *cmd_in)
 	return c->devx_uid;
 }
 
-static bool devx_is_general_cmd(void *in, struct mlx5_core_dev *mdev)
+static bool devx_is_general_cmd(struct devx_in *in, struct mlx5_core_dev *mdev)
 {
-	u16 opcode = MLX5_GET(general_obj_in_cmd_hdr, in, opcode);
+	u16 opcode = DEVX_GET(DEVX_IN, in, general_obj_in_cmd_hdr, opcode);
 
 	/* Pass all cmds for vhca_tunnel as general, tracking is done in FW */
 	if ((MLX5_CAP_GEN_64(mdev, vhca_tunnel_commands) &&
-	     MLX5_GET(general_obj_in_cmd_hdr, in, vhca_tunnel_id)) ||
+	     DEVX_GET(DEVX_IN, in, general_obj_in_cmd_hdr, vhca_tunnel_id)) ||
 	    (opcode >= MLX5_CMD_OP_GENERAL_START &&
 	     opcode < MLX5_CMD_OP_GENERAL_END))
 		return true;
@@ -1025,6 +1047,47 @@ static int UVERBS_HANDLER(MLX5_IB_METHOD_DEVX_QUERY_UAR)(
 	return 0;
 }
 
+static int devx_cmd_do(struct mlx5_core_dev *mdev, struct devx_in *in,
+		       void *out, int out_len)
+{
+	if (in->err)
+		return in->err;
+
+	return mlx5_cmd_do(mdev, in->ptr, in->len, out, out_len);
+}
+
+static int devx_create_dct(struct mlx5_ib_dev *dev, struct mlx5_core_dev *mdev,
+			   struct mlx5_core_dct *dct, struct devx_in *in,
+			   void *out, int out_len)
+{
+	if (in->err)
+		return in->err;
+
+	return mlx5_core_create_dct(dev, mdev, dct, in->ptr, in->len, out,
+				    out_len);
+}
+
+static int devx_create_cq(struct mlx5_core_dev *mdev, struct mlx5_core_cq *cq,
+			  struct devx_in *in, void *out, int out_len)
+{
+	if (in->err)
+		return in->err;
+
+	return mlx5_create_cq(mdev, cq, in->ptr, in->len, out, out_len);
+}
+
+static int devx_cmd_exec_cb(struct mlx5_async_ctx *ctx, struct devx_in *in,
+			    void *out, int out_len,
+			    mlx5_async_cbk_t callback,
+			    struct mlx5_async_work *work)
+{
+	if (in->err)
+		return in->err;
+
+	return mlx5_cmd_exec_cb(ctx, in->ptr, in->len, out, out_len, callback,
+				work);
+}
+
 static int UVERBS_HANDLER(MLX5_IB_METHOD_DEVX_OTHER)(
 	struct uverbs_attr_bundle *attrs)
 {
@@ -1034,6 +1097,9 @@ static int UVERBS_HANDLER(MLX5_IB_METHOD_DEVX_OTHER)(
 		attrs, MLX5_IB_ATTR_DEVX_OTHER_CMD_IN);
 	int cmd_out_len = uverbs_attr_get_len(attrs,
 					MLX5_IB_ATTR_DEVX_OTHER_CMD_OUT);
+	int cmd_in_len = uverbs_attr_get_len(attrs,
+					MLX5_IB_ATTR_DEVX_OTHER_CMD_IN);
+	struct devx_in user_in = { .ptr = cmd_in, .len = cmd_in_len, .err = 0 };
 	void *cmd_out;
 	int err, err2;
 	int uid;
@@ -1043,22 +1109,20 @@ static int UVERBS_HANDLER(MLX5_IB_METHOD_DEVX_OTHER)(
 		return PTR_ERR(c);
 	mdev = uctx_to_mdev(c);
 
-	uid = devx_get_uid(c, cmd_in);
+	uid = devx_get_uid(c, &user_in);
 	if (uid < 0)
 		return uid;
 
 	/* Only white list of some general HCA commands are allowed for this method. */
-	if (!devx_is_general_cmd(cmd_in, mdev))
+	if (!devx_is_general_cmd(&user_in, mdev))
 		return -EINVAL;
 
 	cmd_out = uverbs_zalloc(attrs, cmd_out_len);
 	if (IS_ERR(cmd_out))
 		return PTR_ERR(cmd_out);
 
-	MLX5_SET(general_obj_in_cmd_hdr, cmd_in, uid, uid);
-	err = mlx5_cmd_do(mdev, cmd_in,
-			  uverbs_attr_get_len(attrs, MLX5_IB_ATTR_DEVX_OTHER_CMD_IN),
-			  cmd_out, cmd_out_len);
+	DEVX_SET(DEVX_IN, &user_in, general_obj_in_cmd_hdr, uid, uid);
+	err = devx_cmd_do(mdev, &user_in, cmd_out, cmd_out_len);
 	if (err && err != -EREMOTEIO)
 		return err;
 
@@ -1073,302 +1137,346 @@ static void devx_obj_finalize_destroy_cmd(void *din, void *out, u16 opcode,
 {
 	switch (opcode) {
 	case MLX5_CMD_OP_CREATE_GENERAL_OBJECT:
-		*obj_id = MLX5_GET(general_obj_out_cmd_hdr, out, obj_id);
-		MLX5_SET(general_obj_in_cmd_hdr, din, obj_id, *obj_id);
+		*obj_id = DEVX_GET(DEVX_OUT, out, general_obj_out_cmd_hdr,
+				   obj_id);
+		DEVX_SET(DEVX_KERNEL, din, general_obj_in_cmd_hdr, obj_id,
+			 *obj_id);
 		break;
 	case MLX5_CMD_OP_CREATE_UMEM:
-		*obj_id = MLX5_GET(create_umem_out, out, umem_id);
-		MLX5_SET(destroy_umem_in, din, umem_id, *obj_id);
+		*obj_id = DEVX_GET(DEVX_OUT, out, create_umem_out, umem_id);
+		DEVX_SET(DEVX_KERNEL, din, destroy_umem_in, umem_id, *obj_id);
 		break;
 	case MLX5_CMD_OP_CREATE_MKEY:
-		*obj_id = MLX5_GET(create_mkey_out, out, mkey_index);
-		MLX5_SET(destroy_mkey_in, din, mkey_index, *obj_id);
+		*obj_id = DEVX_GET(DEVX_OUT, out, create_mkey_out, mkey_index);
+		DEVX_SET(DEVX_KERNEL, din, destroy_mkey_in, mkey_index,
+			 *obj_id);
 		break;
 	case MLX5_CMD_OP_CREATE_CQ:
-		*obj_id = MLX5_GET(create_cq_out, out, cqn);
-		MLX5_SET(destroy_cq_in, din, cqn, *obj_id);
+		*obj_id = DEVX_GET(DEVX_OUT, out, create_cq_out, cqn);
+		DEVX_SET(DEVX_KERNEL, din, destroy_cq_in, cqn, *obj_id);
 		break;
 	case MLX5_CMD_OP_ALLOC_PD:
-		*obj_id = MLX5_GET(alloc_pd_out, out, pd);
-		MLX5_SET(dealloc_pd_in, din, pd, *obj_id);
+		*obj_id = DEVX_GET(DEVX_OUT, out, alloc_pd_out, pd);
+		DEVX_SET(DEVX_KERNEL, din, dealloc_pd_in, pd, *obj_id);
 		break;
 	case MLX5_CMD_OP_ALLOC_TRANSPORT_DOMAIN:
-		*obj_id = MLX5_GET(alloc_transport_domain_out, out,
+		*obj_id = DEVX_GET(DEVX_OUT, out, alloc_transport_domain_out,
 				   transport_domain);
-		MLX5_SET(dealloc_transport_domain_in, din, transport_domain,
-			 *obj_id);
+		DEVX_SET(DEVX_KERNEL, din, dealloc_transport_domain_in,
+			 transport_domain, *obj_id);
 		break;
 	case MLX5_CMD_OP_CREATE_RMP:
-		*obj_id = MLX5_GET(create_rmp_out, out, rmpn);
-		MLX5_SET(destroy_rmp_in, din, rmpn, *obj_id);
+		*obj_id = DEVX_GET(DEVX_OUT, out, create_rmp_out, rmpn);
+		DEVX_SET(DEVX_KERNEL, din, destroy_rmp_in, rmpn, *obj_id);
 		break;
 	case MLX5_CMD_OP_CREATE_SQ:
-		*obj_id = MLX5_GET(create_sq_out, out, sqn);
-		MLX5_SET(destroy_sq_in, din, sqn, *obj_id);
+		*obj_id = DEVX_GET(DEVX_OUT, out, create_sq_out, sqn);
+		DEVX_SET(DEVX_KERNEL, din, destroy_sq_in, sqn, *obj_id);
 		break;
 	case MLX5_CMD_OP_CREATE_RQ:
-		*obj_id = MLX5_GET(create_rq_out, out, rqn);
-		MLX5_SET(destroy_rq_in, din, rqn, *obj_id);
+		*obj_id = DEVX_GET(DEVX_OUT, out, create_rq_out, rqn);
+		DEVX_SET(DEVX_KERNEL, din, destroy_rq_in, rqn, *obj_id);
 		break;
 	case MLX5_CMD_OP_CREATE_RQT:
-		*obj_id = MLX5_GET(create_rqt_out, out, rqtn);
-		MLX5_SET(destroy_rqt_in, din, rqtn, *obj_id);
+		*obj_id = DEVX_GET(DEVX_OUT, out, create_rqt_out, rqtn);
+		DEVX_SET(DEVX_KERNEL, din, destroy_rqt_in, rqtn, *obj_id);
 		break;
 	case MLX5_CMD_OP_CREATE_TIR:
-		*obj_id = MLX5_GET(create_tir_out, out, tirn);
-		MLX5_SET(destroy_tir_in, din, tirn, *obj_id);
+		*obj_id = DEVX_GET(DEVX_OUT, out, create_tir_out, tirn);
+		DEVX_SET(DEVX_KERNEL, din, destroy_tir_in, tirn, *obj_id);
 		break;
 	case MLX5_CMD_OP_CREATE_TIS:
-		*obj_id = MLX5_GET(create_tis_out, out, tisn);
-		MLX5_SET(destroy_tis_in, din, tisn, *obj_id);
+		*obj_id = DEVX_GET(DEVX_OUT, out, create_tis_out, tisn);
+		DEVX_SET(DEVX_KERNEL, din, destroy_tis_in, tisn, *obj_id);
 		break;
 	case MLX5_CMD_OP_ALLOC_Q_COUNTER:
-		*obj_id = MLX5_GET(alloc_q_counter_out, out, counter_set_id);
-		MLX5_SET(dealloc_q_counter_in, din, counter_set_id, *obj_id);
+		*obj_id = DEVX_GET(DEVX_OUT, out, alloc_q_counter_out,
+				   counter_set_id);
+		DEVX_SET(DEVX_KERNEL, din, dealloc_q_counter_in,
+			 counter_set_id, *obj_id);
 		break;
 	case MLX5_CMD_OP_CREATE_FLOW_TABLE:
-		*obj_id = MLX5_GET(create_flow_table_out, out, table_id);
-		MLX5_SET(destroy_flow_table_in, din, table_id, *obj_id);
-		break;
-	case MLX5_CMD_OP_CREATE_FLOW_GROUP:
-		*obj_id = MLX5_GET(create_flow_group_out, out, group_id);
-		MLX5_SET(destroy_flow_group_in, din, group_id, *obj_id);
-		break;
-	case MLX5_CMD_OP_ALLOC_FLOW_COUNTER:
-		*obj_id = MLX5_GET(alloc_flow_counter_out, out,
-				   flow_counter_id);
-		MLX5_SET(dealloc_flow_counter_in, din, flow_counter_id,
+		*obj_id = DEVX_GET(DEVX_OUT, out, create_flow_table_out,
+				   table_id);
+		DEVX_SET(DEVX_KERNEL, din, destroy_flow_table_in, table_id,
 			 *obj_id);
 		break;
+	case MLX5_CMD_OP_CREATE_FLOW_GROUP:
+		*obj_id = DEVX_GET(DEVX_OUT, out, create_flow_group_out,
+				   group_id);
+		DEVX_SET(DEVX_KERNEL, din, destroy_flow_group_in, group_id,
+			 *obj_id);
+		break;
+	case MLX5_CMD_OP_ALLOC_FLOW_COUNTER:
+		*obj_id = DEVX_GET(DEVX_OUT, out, alloc_flow_counter_out,
+				   flow_counter_id);
+		DEVX_SET(DEVX_KERNEL, din, dealloc_flow_counter_in,
+			 flow_counter_id, *obj_id);
+		break;
 	case MLX5_CMD_OP_ALLOC_PACKET_REFORMAT_CONTEXT:
-		*obj_id = MLX5_GET(alloc_packet_reformat_context_out, out,
+		*obj_id = DEVX_GET(DEVX_OUT, out,
+				   alloc_packet_reformat_context_out,
 				   packet_reformat_id);
-		MLX5_SET(dealloc_packet_reformat_context_in, din,
+		DEVX_SET(DEVX_KERNEL, din, dealloc_packet_reformat_context_in,
 			 packet_reformat_id, *obj_id);
 		break;
 	case MLX5_CMD_OP_ALLOC_MODIFY_HEADER_CONTEXT:
-		*obj_id = MLX5_GET(alloc_modify_header_context_out, out,
+		*obj_id = DEVX_GET(DEVX_OUT, out,
+				   alloc_modify_header_context_out,
 				   modify_header_id);
-		MLX5_SET(dealloc_modify_header_context_in, din,
+		DEVX_SET(DEVX_KERNEL, din, dealloc_modify_header_context_in,
 			 modify_header_id, *obj_id);
 		break;
 	case MLX5_CMD_OP_CREATE_SCHEDULING_ELEMENT:
-		*obj_id = MLX5_GET(create_scheduling_element_out, out,
+		*obj_id = DEVX_GET(DEVX_OUT, out, create_scheduling_element_out,
 				   scheduling_element_id);
-		MLX5_SET(destroy_scheduling_element_in, din,
+		DEVX_SET(DEVX_KERNEL, din, destroy_scheduling_element_in,
 			 scheduling_element_id, *obj_id);
 		break;
 	case MLX5_CMD_OP_CREATE_QP:
-		*obj_id = MLX5_GET(create_qp_out, out, qpn);
-		MLX5_SET(destroy_qp_in, din, qpn, *obj_id);
+		*obj_id = DEVX_GET(DEVX_OUT, out, create_qp_out, qpn);
+		DEVX_SET(DEVX_KERNEL, din, destroy_qp_in, qpn, *obj_id);
 		break;
 	case MLX5_CMD_OP_CREATE_SRQ:
-		*obj_id = MLX5_GET(create_srq_out, out, srqn);
-		MLX5_SET(destroy_srq_in, din, srqn, *obj_id);
+		*obj_id = DEVX_GET(DEVX_OUT, out, create_srq_out, srqn);
+		DEVX_SET(DEVX_KERNEL, din, destroy_srq_in, srqn, *obj_id);
 		break;
 	case MLX5_CMD_OP_CREATE_XRC_SRQ:
-		*obj_id = MLX5_GET(create_xrc_srq_out, out, xrc_srqn);
-		MLX5_SET(destroy_xrc_srq_in, din, xrc_srqn, *obj_id);
+		*obj_id = DEVX_GET(DEVX_OUT, out, create_xrc_srq_out, xrc_srqn);
+		DEVX_SET(DEVX_KERNEL, din, destroy_xrc_srq_in, xrc_srqn,
+			 *obj_id);
 		break;
 	case MLX5_CMD_OP_CREATE_DCT:
-		*obj_id = MLX5_GET(create_dct_out, out, dctn);
-		MLX5_SET(destroy_dct_in, din, dctn, *obj_id);
+		*obj_id = DEVX_GET(DEVX_OUT, out, create_dct_out, dctn);
+		DEVX_SET(DEVX_KERNEL, din, destroy_dct_in, dctn, *obj_id);
 		break;
 	case MLX5_CMD_OP_CREATE_XRQ:
-		*obj_id = MLX5_GET(create_xrq_out, out, xrqn);
-		MLX5_SET(destroy_xrq_in, din, xrqn, *obj_id);
+		*obj_id = DEVX_GET(DEVX_OUT, out, create_xrq_out, xrqn);
+		DEVX_SET(DEVX_KERNEL, din, destroy_xrq_in, xrqn, *obj_id);
 		break;
 	case MLX5_CMD_OP_ALLOC_XRCD:
-		*obj_id = MLX5_GET(alloc_xrcd_out, out, xrcd);
-		MLX5_SET(dealloc_xrcd_in, din, xrcd, *obj_id);
+		*obj_id = DEVX_GET(DEVX_OUT, out, alloc_xrcd_out, xrcd);
+		DEVX_SET(DEVX_KERNEL, din, dealloc_xrcd_in, xrcd, *obj_id);
 		break;
 	case MLX5_CMD_OP_CREATE_PSV:
-		*obj_id = MLX5_GET(create_psv_out, out, psv0_index);
-		MLX5_SET(destroy_psv_in, din, psvn, *obj_id);
+		*obj_id = DEVX_GET(DEVX_OUT, out, create_psv_out, psv0_index);
+		DEVX_SET(DEVX_KERNEL, din, destroy_psv_in, psvn, *obj_id);
 		break;
 	default:
 		break;
 	}
 }
 
-static void devx_obj_prep_destroy_cmd(void *in, void *din, u32 *dinlen,
-				      u32 *obj_id)
+static void devx_obj_prep_destroy_cmd(struct devx_in *in, void *din,
+				      u32 *dinlen, u32 *obj_id)
 {
-	u16 opcode = MLX5_GET(general_obj_in_cmd_hdr, in, opcode);
-	u16 uid = MLX5_GET(general_obj_in_cmd_hdr, in, uid);
+	u16 opcode = DEVX_GET(DEVX_IN, in, general_obj_in_cmd_hdr, opcode);
+	u16 uid = DEVX_GET(DEVX_IN, in, general_obj_in_cmd_hdr, uid);
 
 	*dinlen = MLX5_ST_SZ_BYTES(general_obj_in_cmd_hdr);
-	MLX5_SET(general_obj_in_cmd_hdr, din, uid, uid);
+	DEVX_SET(DEVX_KERNEL, din, general_obj_in_cmd_hdr, uid, uid);
 
 	switch (opcode) {
 	case MLX5_CMD_OP_CREATE_GENERAL_OBJECT:
-		MLX5_SET(general_obj_in_cmd_hdr, din, opcode, MLX5_CMD_OP_DESTROY_GENERAL_OBJECT);
-		MLX5_SET(general_obj_in_cmd_hdr, din, obj_type,
-			 MLX5_GET(general_obj_in_cmd_hdr, in, obj_type));
+		DEVX_SET(DEVX_KERNEL, din, general_obj_in_cmd_hdr, opcode,
+			 MLX5_CMD_OP_DESTROY_GENERAL_OBJECT);
+		DEVX_SET(DEVX_KERNEL, din, general_obj_in_cmd_hdr, obj_type,
+			 DEVX_GET(DEVX_IN, in, general_obj_in_cmd_hdr,
+				  obj_type));
 		break;
 
 	case MLX5_CMD_OP_CREATE_UMEM:
-		MLX5_SET(destroy_umem_in, din, opcode,
+		DEVX_SET(DEVX_KERNEL, din, destroy_umem_in, opcode,
 			 MLX5_CMD_OP_DESTROY_UMEM);
 		break;
 	case MLX5_CMD_OP_CREATE_MKEY:
-		MLX5_SET(destroy_mkey_in, din, opcode,
+		DEVX_SET(DEVX_KERNEL, din, destroy_mkey_in, opcode,
 			 MLX5_CMD_OP_DESTROY_MKEY);
 		break;
 	case MLX5_CMD_OP_CREATE_CQ:
-		MLX5_SET(destroy_cq_in, din, opcode, MLX5_CMD_OP_DESTROY_CQ);
+		DEVX_SET(DEVX_KERNEL, din, destroy_cq_in, opcode,
+			 MLX5_CMD_OP_DESTROY_CQ);
 		break;
 	case MLX5_CMD_OP_ALLOC_PD:
-		MLX5_SET(dealloc_pd_in, din, opcode, MLX5_CMD_OP_DEALLOC_PD);
+		DEVX_SET(DEVX_KERNEL, din, dealloc_pd_in, opcode,
+			 MLX5_CMD_OP_DEALLOC_PD);
 		break;
 	case MLX5_CMD_OP_ALLOC_TRANSPORT_DOMAIN:
-		MLX5_SET(dealloc_transport_domain_in, din, opcode,
+		DEVX_SET(DEVX_KERNEL, din, dealloc_transport_domain_in, opcode,
 			 MLX5_CMD_OP_DEALLOC_TRANSPORT_DOMAIN);
 		break;
 	case MLX5_CMD_OP_CREATE_RMP:
-		MLX5_SET(destroy_rmp_in, din, opcode, MLX5_CMD_OP_DESTROY_RMP);
+		DEVX_SET(DEVX_KERNEL, din, destroy_rmp_in, opcode,
+			 MLX5_CMD_OP_DESTROY_RMP);
 		break;
 	case MLX5_CMD_OP_CREATE_SQ:
-		MLX5_SET(destroy_sq_in, din, opcode, MLX5_CMD_OP_DESTROY_SQ);
+		DEVX_SET(DEVX_KERNEL, din, destroy_sq_in, opcode,
+			 MLX5_CMD_OP_DESTROY_SQ);
 		break;
 	case MLX5_CMD_OP_CREATE_RQ:
-		MLX5_SET(destroy_rq_in, din, opcode, MLX5_CMD_OP_DESTROY_RQ);
+		DEVX_SET(DEVX_KERNEL, din, destroy_rq_in, opcode,
+			 MLX5_CMD_OP_DESTROY_RQ);
 		break;
 	case MLX5_CMD_OP_CREATE_RQT:
-		MLX5_SET(destroy_rqt_in, din, opcode, MLX5_CMD_OP_DESTROY_RQT);
+		DEVX_SET(DEVX_KERNEL, din, destroy_rqt_in, opcode,
+			 MLX5_CMD_OP_DESTROY_RQT);
 		break;
 	case MLX5_CMD_OP_CREATE_TIR:
-		MLX5_SET(destroy_tir_in, din, opcode, MLX5_CMD_OP_DESTROY_TIR);
+		DEVX_SET(DEVX_KERNEL, din, destroy_tir_in, opcode,
+			 MLX5_CMD_OP_DESTROY_TIR);
 		break;
 	case MLX5_CMD_OP_CREATE_TIS:
-		MLX5_SET(destroy_tis_in, din, opcode, MLX5_CMD_OP_DESTROY_TIS);
+		DEVX_SET(DEVX_KERNEL, din, destroy_tis_in, opcode,
+			 MLX5_CMD_OP_DESTROY_TIS);
 		break;
 	case MLX5_CMD_OP_ALLOC_Q_COUNTER:
-		MLX5_SET(dealloc_q_counter_in, din, opcode,
+		DEVX_SET(DEVX_KERNEL, din, dealloc_q_counter_in, opcode,
 			 MLX5_CMD_OP_DEALLOC_Q_COUNTER);
 		break;
 	case MLX5_CMD_OP_CREATE_FLOW_TABLE:
 		*dinlen = MLX5_ST_SZ_BYTES(destroy_flow_table_in);
-		MLX5_SET(destroy_flow_table_in, din, other_vport,
-			 MLX5_GET(create_flow_table_in,  in, other_vport));
-		MLX5_SET(destroy_flow_table_in, din, vport_number,
-			 MLX5_GET(create_flow_table_in,  in, vport_number));
-		MLX5_SET(destroy_flow_table_in, din, other_eswitch,
-			 MLX5_GET(create_flow_table_in,  in, other_eswitch));
-		MLX5_SET(destroy_flow_table_in, din, eswitch_owner_vhca_id,
-			 MLX5_GET(create_flow_table_in, in,
+		DEVX_SET(DEVX_KERNEL, din, destroy_flow_table_in, other_vport,
+			 DEVX_GET(DEVX_IN, in, create_flow_table_in,
+				  other_vport));
+		DEVX_SET(DEVX_KERNEL, din, destroy_flow_table_in, vport_number,
+			 DEVX_GET(DEVX_IN, in, create_flow_table_in,
+				  vport_number));
+		DEVX_SET(DEVX_KERNEL, din, destroy_flow_table_in, other_eswitch,
+			 DEVX_GET(DEVX_IN, in, create_flow_table_in,
+				  other_eswitch));
+		DEVX_SET(DEVX_KERNEL, din, destroy_flow_table_in,
+			 eswitch_owner_vhca_id,
+			 DEVX_GET(DEVX_IN, in, create_flow_table_in,
 				  eswitch_owner_vhca_id));
-		MLX5_SET(destroy_flow_table_in, din, table_type,
-			 MLX5_GET(create_flow_table_in,  in, table_type));
-		MLX5_SET(destroy_flow_table_in, din, opcode,
+		DEVX_SET(DEVX_KERNEL, din, destroy_flow_table_in, table_type,
+			 DEVX_GET(DEVX_IN, in, create_flow_table_in,
+				  table_type));
+		DEVX_SET(DEVX_KERNEL, din, destroy_flow_table_in, opcode,
 			 MLX5_CMD_OP_DESTROY_FLOW_TABLE);
 		break;
 	case MLX5_CMD_OP_CREATE_FLOW_GROUP:
 		*dinlen = MLX5_ST_SZ_BYTES(destroy_flow_group_in);
-		MLX5_SET(destroy_flow_group_in, din, other_vport,
-			 MLX5_GET(create_flow_group_in, in, other_vport));
-		MLX5_SET(destroy_flow_group_in, din, vport_number,
-			 MLX5_GET(create_flow_group_in, in, vport_number));
-		MLX5_SET(destroy_flow_group_in, din, other_eswitch,
-			 MLX5_GET(create_flow_group_in, in, other_eswitch));
-		MLX5_SET(destroy_flow_group_in, din, eswitch_owner_vhca_id,
-			 MLX5_GET(create_flow_group_in, in,
+		DEVX_SET(DEVX_KERNEL, din, destroy_flow_group_in, other_vport,
+			 DEVX_GET(DEVX_IN, in, create_flow_group_in,
+				  other_vport));
+		DEVX_SET(DEVX_KERNEL, din, destroy_flow_group_in, vport_number,
+			 DEVX_GET(DEVX_IN, in, create_flow_group_in,
+				  vport_number));
+		DEVX_SET(DEVX_KERNEL, din, destroy_flow_group_in, other_eswitch,
+			 DEVX_GET(DEVX_IN, in, create_flow_group_in,
+				  other_eswitch));
+		DEVX_SET(DEVX_KERNEL, din, destroy_flow_group_in,
+			 eswitch_owner_vhca_id,
+			 DEVX_GET(DEVX_IN, in, create_flow_group_in,
 				  eswitch_owner_vhca_id));
-		MLX5_SET(destroy_flow_group_in, din, table_type,
-			 MLX5_GET(create_flow_group_in, in, table_type));
-		MLX5_SET(destroy_flow_group_in, din, table_id,
-			 MLX5_GET(create_flow_group_in, in, table_id));
-		MLX5_SET(destroy_flow_group_in, din, opcode,
+		DEVX_SET(DEVX_KERNEL, din, destroy_flow_group_in, table_type,
+			 DEVX_GET(DEVX_IN, in, create_flow_group_in,
+				  table_type));
+		DEVX_SET(DEVX_KERNEL, din, destroy_flow_group_in, table_id,
+			 DEVX_GET(DEVX_IN, in, create_flow_group_in,
+				  table_id));
+		DEVX_SET(DEVX_KERNEL, din, destroy_flow_group_in, opcode,
 			 MLX5_CMD_OP_DESTROY_FLOW_GROUP);
 		break;
 	case MLX5_CMD_OP_SET_FLOW_TABLE_ENTRY:
 		*dinlen = MLX5_ST_SZ_BYTES(delete_fte_in);
-		MLX5_SET(delete_fte_in, din, other_vport,
-			 MLX5_GET(set_fte_in,  in, other_vport));
-		MLX5_SET(delete_fte_in, din, vport_number,
-			 MLX5_GET(set_fte_in, in, vport_number));
-		MLX5_SET(delete_fte_in, din, other_eswitch,
-			 MLX5_GET(set_fte_in,  in, other_eswitch));
-		MLX5_SET(delete_fte_in, din, eswitch_owner_vhca_id,
-			 MLX5_GET(set_fte_in, in, eswitch_owner_vhca_id));
-		MLX5_SET(delete_fte_in, din, table_type,
-			 MLX5_GET(set_fte_in, in, table_type));
-		MLX5_SET(delete_fte_in, din, table_id,
-			 MLX5_GET(set_fte_in, in, table_id));
-		*obj_id = MLX5_GET(set_fte_in, in, flow_index);
-		MLX5_SET(delete_fte_in, din, flow_index, *obj_id);
-		MLX5_SET(delete_fte_in, din, opcode,
+		DEVX_SET(DEVX_KERNEL, din, delete_fte_in, other_vport,
+			 DEVX_GET(DEVX_IN, in, set_fte_in, other_vport));
+		DEVX_SET(DEVX_KERNEL, din, delete_fte_in, vport_number,
+			 DEVX_GET(DEVX_IN, in, set_fte_in, vport_number));
+		DEVX_SET(DEVX_KERNEL, din, delete_fte_in, other_eswitch,
+			 DEVX_GET(DEVX_IN, in,
+				  set_fte_in, other_eswitch));
+		DEVX_SET(DEVX_KERNEL, din, delete_fte_in, eswitch_owner_vhca_id,
+			 DEVX_GET(DEVX_IN, in, set_fte_in,
+				  eswitch_owner_vhca_id));
+		DEVX_SET(DEVX_KERNEL, din, delete_fte_in, table_type,
+			 DEVX_GET(DEVX_IN, in, set_fte_in, table_type));
+		DEVX_SET(DEVX_KERNEL, din, delete_fte_in, table_id,
+			 DEVX_GET(DEVX_IN, in, set_fte_in, table_id));
+		*obj_id = DEVX_GET(DEVX_IN, in, set_fte_in, flow_index);
+		DEVX_SET(DEVX_KERNEL, din, delete_fte_in, flow_index, *obj_id);
+		DEVX_SET(DEVX_KERNEL, din, delete_fte_in, opcode,
 			 MLX5_CMD_OP_DELETE_FLOW_TABLE_ENTRY);
 		break;
 	case MLX5_CMD_OP_ALLOC_FLOW_COUNTER:
-		MLX5_SET(dealloc_flow_counter_in, din, opcode,
+		DEVX_SET(DEVX_KERNEL, din, dealloc_flow_counter_in, opcode,
 			 MLX5_CMD_OP_DEALLOC_FLOW_COUNTER);
 		break;
 	case MLX5_CMD_OP_ALLOC_PACKET_REFORMAT_CONTEXT:
-		MLX5_SET(dealloc_packet_reformat_context_in, din, opcode,
-			 MLX5_CMD_OP_DEALLOC_PACKET_REFORMAT_CONTEXT);
+		DEVX_SET(DEVX_KERNEL, din, dealloc_packet_reformat_context_in,
+			 opcode, MLX5_CMD_OP_DEALLOC_PACKET_REFORMAT_CONTEXT);
 		break;
 	case MLX5_CMD_OP_ALLOC_MODIFY_HEADER_CONTEXT:
-		MLX5_SET(dealloc_modify_header_context_in, din, opcode,
-			 MLX5_CMD_OP_DEALLOC_MODIFY_HEADER_CONTEXT);
+		DEVX_SET(DEVX_KERNEL, din, dealloc_modify_header_context_in,
+			 opcode, MLX5_CMD_OP_DEALLOC_MODIFY_HEADER_CONTEXT);
 		break;
 	case MLX5_CMD_OP_CREATE_SCHEDULING_ELEMENT:
 		*dinlen = MLX5_ST_SZ_BYTES(destroy_scheduling_element_in);
-		MLX5_SET(destroy_scheduling_element_in, din,
+		DEVX_SET(DEVX_KERNEL, din, destroy_scheduling_element_in,
 			 scheduling_hierarchy,
-			 MLX5_GET(create_scheduling_element_in, in,
+			 DEVX_GET(DEVX_IN, in,
+				  create_scheduling_element_in,
 				  scheduling_hierarchy));
-		MLX5_SET(destroy_scheduling_element_in, din, opcode,
-			 MLX5_CMD_OP_DESTROY_SCHEDULING_ELEMENT);
+		DEVX_SET(DEVX_KERNEL, din, destroy_scheduling_element_in,
+			 opcode, MLX5_CMD_OP_DESTROY_SCHEDULING_ELEMENT);
 		break;
 	case MLX5_CMD_OP_ADD_VXLAN_UDP_DPORT:
 		*dinlen = MLX5_ST_SZ_BYTES(delete_vxlan_udp_dport_in);
-		*obj_id = MLX5_GET(add_vxlan_udp_dport_in, in, vxlan_udp_port);
-		MLX5_SET(delete_vxlan_udp_dport_in, din, vxlan_udp_port, *obj_id);
-		MLX5_SET(delete_vxlan_udp_dport_in, din, opcode,
+		*obj_id = DEVX_GET(DEVX_IN, in, add_vxlan_udp_dport_in,
+				   vxlan_udp_port);
+		DEVX_SET(DEVX_KERNEL, din, delete_vxlan_udp_dport_in,
+			 vxlan_udp_port, *obj_id);
+		DEVX_SET(DEVX_KERNEL, din, delete_vxlan_udp_dport_in, opcode,
 			 MLX5_CMD_OP_DELETE_VXLAN_UDP_DPORT);
 		break;
 	case MLX5_CMD_OP_SET_L2_TABLE_ENTRY:
 		*dinlen = MLX5_ST_SZ_BYTES(delete_l2_table_entry_in);
-		*obj_id = MLX5_GET(set_l2_table_entry_in, in, table_index);
-		MLX5_SET(delete_l2_table_entry_in, din, table_index, *obj_id);
-		MLX5_SET(delete_l2_table_entry_in, din, opcode,
+		*obj_id = DEVX_GET(DEVX_IN, in, set_l2_table_entry_in,
+				   table_index);
+		DEVX_SET(DEVX_KERNEL, din, delete_l2_table_entry_in,
+			 table_index, *obj_id);
+		DEVX_SET(DEVX_KERNEL, din, delete_l2_table_entry_in, opcode,
 			 MLX5_CMD_OP_DELETE_L2_TABLE_ENTRY);
 		break;
 	case MLX5_CMD_OP_CREATE_QP:
-		MLX5_SET(destroy_qp_in, din, opcode, MLX5_CMD_OP_DESTROY_QP);
+		DEVX_SET(DEVX_KERNEL, din, destroy_qp_in, opcode,
+			 MLX5_CMD_OP_DESTROY_QP);
 		break;
 	case MLX5_CMD_OP_CREATE_SRQ:
-		MLX5_SET(destroy_srq_in, din, opcode, MLX5_CMD_OP_DESTROY_SRQ);
+		DEVX_SET(DEVX_KERNEL, din, destroy_srq_in, opcode,
+			 MLX5_CMD_OP_DESTROY_SRQ);
 		break;
 	case MLX5_CMD_OP_CREATE_XRC_SRQ:
-		MLX5_SET(destroy_xrc_srq_in, din, opcode,
+		DEVX_SET(DEVX_KERNEL, din, destroy_xrc_srq_in, opcode,
 			 MLX5_CMD_OP_DESTROY_XRC_SRQ);
 		break;
 	case MLX5_CMD_OP_CREATE_DCT:
-		MLX5_SET(destroy_dct_in, din, opcode, MLX5_CMD_OP_DESTROY_DCT);
+		DEVX_SET(DEVX_KERNEL, din, destroy_dct_in, opcode,
+			 MLX5_CMD_OP_DESTROY_DCT);
 		break;
 	case MLX5_CMD_OP_CREATE_XRQ:
-		MLX5_SET(destroy_xrq_in, din, opcode, MLX5_CMD_OP_DESTROY_XRQ);
+		DEVX_SET(DEVX_KERNEL, din, destroy_xrq_in, opcode,
+			 MLX5_CMD_OP_DESTROY_XRQ);
 		break;
 	case MLX5_CMD_OP_ATTACH_TO_MCG:
 		*dinlen = MLX5_ST_SZ_BYTES(detach_from_mcg_in);
-		MLX5_SET(detach_from_mcg_in, din, qpn,
-			 MLX5_GET(attach_to_mcg_in, in, qpn));
-		memcpy(MLX5_ADDR_OF(detach_from_mcg_in, din, multicast_gid),
-		       MLX5_ADDR_OF(attach_to_mcg_in, in, multicast_gid),
-		       MLX5_FLD_SZ_BYTES(attach_to_mcg_in, multicast_gid));
-		MLX5_SET(detach_from_mcg_in, din, opcode,
+		DEVX_SET(DEVX_KERNEL, din, detach_from_mcg_in, qpn,
+			 DEVX_GET(DEVX_IN, in, attach_to_mcg_in, qpn));
+		DEVX_MEMCPY(DEVX_IN, in, attach_to_mcg_in, multicast_gid,
+			    DEVX_KERNEL, din, detach_from_mcg_in,
+			    multicast_gid);
+		DEVX_SET(DEVX_KERNEL, din, detach_from_mcg_in, opcode,
 			 MLX5_CMD_OP_DETACH_FROM_MCG);
-		*obj_id = MLX5_GET(attach_to_mcg_in, in, qpn);
-		MLX5_SET(detach_from_mcg_in, din, qpn, *obj_id);
+		*obj_id = DEVX_GET(DEVX_IN, in, attach_to_mcg_in, qpn);
+		DEVX_SET(DEVX_KERNEL, din, detach_from_mcg_in, qpn, *obj_id);
 		break;
 	case MLX5_CMD_OP_ALLOC_XRCD:
-		MLX5_SET(dealloc_xrcd_in, din, opcode,
+		DEVX_SET(DEVX_KERNEL, din, dealloc_xrcd_in, opcode,
 			 MLX5_CMD_OP_DEALLOC_XRCD);
 		break;
 	case MLX5_CMD_OP_CREATE_PSV:
-		MLX5_SET(destroy_psv_in, din, opcode,
+		DEVX_SET(DEVX_KERNEL, din, destroy_psv_in, opcode,
 			 MLX5_CMD_OP_DESTROY_PSV);
 		break;
 	default:
@@ -1379,13 +1487,14 @@ static void devx_obj_prep_destroy_cmd(void *in, void *din, u32 *dinlen,
 }
 
 static int devx_handle_mkey_indirect(struct devx_obj *obj,
-				     struct mlx5_ib_dev *dev,
-				     void *out, u8 mkey_7_0)
+				     struct mlx5_ib_dev *dev, void *out,
+				     u8 mkey_7_0)
 {
 	struct mlx5_ib_mkey *mkey = &obj->mkey;
 
 	mkey->key = mlx5_idx_to_mkey(
-			MLX5_GET(create_mkey_out, out, mkey_index)) | mkey_7_0;
+			DEVX_GET(DEVX_OUT, out, create_mkey_out,
+				 mkey_index)) | mkey_7_0;
 	mkey->type = MLX5_MKEY_INDIRECT_DEVX;
 	init_waitqueue_head(&mkey->wait);
 
@@ -1394,37 +1503,40 @@ static int devx_handle_mkey_indirect(struct devx_obj *obj,
 
 static int devx_handle_mkey_create(struct mlx5_ib_dev *dev,
 				   struct devx_obj *obj,
-				   void *in, int in_len, u8 *mkey_7_0)
+				   struct devx_in *in, u8 *mkey_7_0)
 {
-	int min_len = MLX5_BYTE_OFF(create_mkey_in, memory_key_mkey_entry) +
+	u32 min_len = MLX5_BYTE_OFF(create_mkey_in, memory_key_mkey_entry) +
 			MLX5_FLD_SZ_BYTES(create_mkey_in,
 			memory_key_mkey_entry);
-	void *mkc;
 	u8 access_mode;
 
-	if (in_len < min_len)
+	if (in->len < min_len)
 		return -EINVAL;
 
-	mkc = MLX5_ADDR_OF(create_mkey_in, in, memory_key_mkey_entry);
-
-	access_mode = MLX5_GET(mkc, mkc, access_mode_1_0);
-	access_mode |= MLX5_GET(mkc, mkc, access_mode_4_2) << 2;
+	access_mode = DEVX_GET(DEVX_IN, in, create_mkey_in,
+			       memory_key_mkey_entry.access_mode_1_0);
+	access_mode |= DEVX_GET(DEVX_IN, in, create_mkey_in,
+				memory_key_mkey_entry.access_mode_4_2) << 2;
 
 	if (access_mode == MLX5_MKC_ACCESS_MODE_KLMS ||
-		access_mode == MLX5_MKC_ACCESS_MODE_KSM) {
+	    access_mode == MLX5_MKC_ACCESS_MODE_KSM) {
 		if (IS_ENABLED(CONFIG_INFINIBAND_ON_DEMAND_PAGING))
 			obj->flags |= DEVX_OBJ_FLAGS_INDIRECT_MKEY;
-		*mkey_7_0 = MLX5_GET(mkc, mkc, mkey_7_0);
-		obj->mkey.ndescs = MLX5_GET(mkc, mkc,
-					    translations_octword_size);
+		*mkey_7_0 = DEVX_GET(DEVX_IN, in, create_mkey_in,
+				     memory_key_mkey_entry.mkey_7_0);
+		obj->mkey.ndescs = DEVX_GET(DEVX_IN, in, create_mkey_in,
+			memory_key_mkey_entry.translations_octword_size);
 		return 0;
 	}
 
-	MLX5_SET(create_mkey_in, in, mkey_umem_valid, 1);
+	DEVX_SET(DEVX_IN, in, create_mkey_in, mkey_umem_valid, 1);
 	/* TPH is not allowed to bypass the regular kernel's verbs flow */
-	MLX5_SET(mkc, mkc, pcie_tph_en, 0);
-	MLX5_SET(mkc, mkc, pcie_tph_steering_tag_index,
+	DEVX_SET(DEVX_IN, in, create_mkey_in,
+		 memory_key_mkey_entry.pcie_tph_en, 0);
+	DEVX_SET(DEVX_IN, in, create_mkey_in,
+		 memory_key_mkey_entry.pcie_tph_steering_tag_index,
 		 MLX5_MKC_PCIE_TPH_NO_STEERING_TAG_INDEX);
+
 	return 0;
 }
 
@@ -1528,13 +1640,12 @@ out:
 	rcu_read_unlock();
 }
 
-static bool is_apu_cq(struct mlx5_core_dev *mdev, const void *in)
+static bool is_apu_cq(struct mlx5_core_dev *mdev, struct devx_in *in)
 {
-	if (!MLX5_CAP_GEN(mdev, apu) ||
-	    !MLX5_GET(cqc, MLX5_ADDR_OF(create_cq_in, in, cq_context), apu_cq))
+	if (!MLX5_CAP_GEN(mdev, apu))
 		return false;
 
-	return true;
+	return DEVX_GET(DEVX_IN, in, create_cq_in, cq_context.apu_cq);
 }
 
 static int UVERBS_HANDLER(MLX5_IB_METHOD_DEVX_OBJ_CREATE)(
@@ -1545,6 +1656,7 @@ static int UVERBS_HANDLER(MLX5_IB_METHOD_DEVX_OBJ_CREATE)(
 					MLX5_IB_ATTR_DEVX_OBJ_CREATE_CMD_OUT);
 	int cmd_in_len = uverbs_attr_get_len(attrs,
 					MLX5_IB_ATTR_DEVX_OBJ_CREATE_CMD_IN);
+	struct devx_in user_in = { .ptr = cmd_in, .len = cmd_in_len, .err = 0 };
 	void *cmd_out;
 	struct ib_uobject *uobj = uverbs_attr_get_uobject(
 		attrs, MLX5_IB_ATTR_DEVX_OBJ_CREATE_HANDLE);
@@ -1561,14 +1673,14 @@ static int UVERBS_HANDLER(MLX5_IB_METHOD_DEVX_OBJ_CREATE)(
 	u32 obj_id = 0;
 	u16 opcode;
 
-	if (MLX5_GET(general_obj_in_cmd_hdr, cmd_in, vhca_tunnel_id))
+	if (DEVX_GET(DEVX_IN, &user_in, general_obj_in_cmd_hdr, vhca_tunnel_id))
 		return -EINVAL;
 
-	uid = devx_get_uid(c, cmd_in);
+	uid = devx_get_uid(c, &user_in);
 	if (uid < 0)
 		return uid;
 
-	if (!devx_is_obj_create_cmd(cmd_in, &opcode))
+	if (!devx_is_obj_create_cmd(&user_in, &opcode))
 		return -EINVAL;
 
 	cmd_out = uverbs_zalloc(attrs, cmd_out_len);
@@ -1579,50 +1691,57 @@ static int UVERBS_HANDLER(MLX5_IB_METHOD_DEVX_OBJ_CREATE)(
 	if (!obj)
 		return -ENOMEM;
 
-	MLX5_SET(general_obj_in_cmd_hdr, cmd_in, uid, uid);
+	DEVX_SET(DEVX_IN, &user_in, general_obj_in_cmd_hdr, uid, uid);
 	if (opcode == MLX5_CMD_OP_CREATE_MKEY) {
-		err = devx_handle_mkey_create(dev, obj, cmd_in, cmd_in_len,
-					      &mkey_7_0);
+		err = devx_handle_mkey_create(dev, obj, &user_in, &mkey_7_0);
 		if (err)
 			goto obj_free;
 	} else {
-		devx_set_umem_valid(cmd_in);
+		devx_set_umem_valid(&user_in);
+	}
+
+	if (cmd_out_len < devx_obj_out_min_len(opcode)) {
+		err = -EINVAL;
+		goto obj_free;
 	}
 
 	if (opcode == MLX5_CMD_OP_CREATE_GENERAL_OBJECT)
-		obj_type = MLX5_GET(general_obj_in_cmd_hdr, cmd_in, obj_type);
+		obj_type = DEVX_GET(DEVX_IN, &user_in, general_obj_in_cmd_hdr,
+				    obj_type);
 
 	if (opcode == MLX5_CMD_OP_ALLOC_FLOW_COUNTER) {
-		u32 bulk = MLX5_GET(alloc_flow_counter_in,
-				    cmd_in,
+		u32 bulk = DEVX_GET(DEVX_IN, &user_in, alloc_flow_counter_in,
 				    flow_counter_bulk_log_size);
 
 		if (bulk)
 			bulk = 1 << bulk;
 		else
-			bulk = 128UL * MLX5_GET(alloc_flow_counter_in,
-						cmd_in,
+			bulk = 128UL * DEVX_GET(DEVX_IN, &user_in,
+						alloc_flow_counter_in,
 						flow_counter_bulk);
 		obj->flow_counter_bulk_size = bulk;
 	}
 
-	devx_obj_prep_destroy_cmd(cmd_in, obj->dinbox, &obj->dinlen, &obj_id);
+	devx_obj_prep_destroy_cmd(&user_in, obj->dinbox, &obj->dinlen,
+				  &obj_id);
+
+	if (user_in.err) {
+		err = -EINVAL;
+		goto obj_free;
+	}
 
 	if (opcode == MLX5_CMD_OP_CREATE_DCT) {
 		obj->flags |= DEVX_OBJ_FLAGS_DCT;
-		err = mlx5_core_create_dct(dev, mdev, &obj->core_dct,
-					   cmd_in, cmd_in_len, cmd_out,
-					   cmd_out_len);
+		err = devx_create_dct(dev, mdev, &obj->core_dct, &user_in,
+				      cmd_out, cmd_out_len);
 	} else if (opcode == MLX5_CMD_OP_CREATE_CQ &&
-		   !is_apu_cq(mdev, cmd_in)) {
+		   !is_apu_cq(mdev, &user_in)) {
 		obj->flags |= DEVX_OBJ_FLAGS_CQ;
 		obj->core_cq.comp = devx_cq_comp;
-		err = mlx5_create_cq(mdev, &obj->core_cq,
-				     cmd_in, cmd_in_len, cmd_out,
-				     cmd_out_len);
+		err = devx_create_cq(mdev, &obj->core_cq, &user_in,
+				     cmd_out, cmd_out_len);
 	} else {
-		err = mlx5_cmd_do(mdev, cmd_in, cmd_in_len,
-				  cmd_out, cmd_out_len);
+		err = devx_cmd_do(mdev, &user_in, cmd_out, cmd_out_len);
 	}
 
 	if (err == -EREMOTEIO)
@@ -1670,6 +1789,9 @@ static int UVERBS_HANDLER(MLX5_IB_METHOD_DEVX_OBJ_MODIFY)(
 	void *cmd_in = uverbs_attr_get_alloced_ptr(attrs, MLX5_IB_ATTR_DEVX_OBJ_MODIFY_CMD_IN);
 	int cmd_out_len = uverbs_attr_get_len(attrs,
 					MLX5_IB_ATTR_DEVX_OBJ_MODIFY_CMD_OUT);
+	int cmd_in_len = uverbs_attr_get_len(attrs,
+					MLX5_IB_ATTR_DEVX_OBJ_MODIFY_CMD_IN);
+	struct devx_in user_in = { .ptr = cmd_in, .len = cmd_in_len, .err = 0 };
 	struct ib_uobject *uobj = uverbs_attr_get_uobject(attrs,
 							  MLX5_IB_ATTR_DEVX_OBJ_MODIFY_HANDLE);
 	struct mlx5_ib_ucontext *c = rdma_udata_to_drv_context(
@@ -1679,29 +1801,27 @@ static int UVERBS_HANDLER(MLX5_IB_METHOD_DEVX_OBJ_MODIFY)(
 	int err, err2;
 	int uid;
 
-	if (MLX5_GET(general_obj_in_cmd_hdr, cmd_in, vhca_tunnel_id))
+	if (DEVX_GET(DEVX_IN, &user_in, general_obj_in_cmd_hdr, vhca_tunnel_id))
 		return -EINVAL;
 
-	uid = devx_get_uid(c, cmd_in);
+	uid = devx_get_uid(c, &user_in);
 	if (uid < 0)
 		return uid;
 
-	if (!devx_is_obj_modify_cmd(cmd_in))
+	if (!devx_is_obj_modify_cmd(&user_in))
 		return -EINVAL;
 
-	if (!devx_is_valid_obj_id(uobj, cmd_in))
+	if (!devx_is_valid_obj_id(uobj, &user_in))
 		return -EINVAL;
 
 	cmd_out = uverbs_zalloc(attrs, cmd_out_len);
 	if (IS_ERR(cmd_out))
 		return PTR_ERR(cmd_out);
 
-	MLX5_SET(general_obj_in_cmd_hdr, cmd_in, uid, uid);
-	devx_set_umem_valid(cmd_in);
+	DEVX_SET(DEVX_IN, &user_in, general_obj_in_cmd_hdr, uid, uid);
+	devx_set_umem_valid(&user_in);
 
-	err = mlx5_cmd_do(mdev, cmd_in,
-			  uverbs_attr_get_len(attrs, MLX5_IB_ATTR_DEVX_OBJ_MODIFY_CMD_IN),
-			  cmd_out, cmd_out_len);
+	err = devx_cmd_do(mdev, &user_in, cmd_out, cmd_out_len);
 	if (err && err != -EREMOTEIO)
 		return err;
 
@@ -1717,6 +1837,9 @@ static int UVERBS_HANDLER(MLX5_IB_METHOD_DEVX_OBJ_QUERY)(
 	void *cmd_in = uverbs_attr_get_alloced_ptr(attrs, MLX5_IB_ATTR_DEVX_OBJ_QUERY_CMD_IN);
 	int cmd_out_len = uverbs_attr_get_len(attrs,
 					      MLX5_IB_ATTR_DEVX_OBJ_QUERY_CMD_OUT);
+	int cmd_in_len = uverbs_attr_get_len(attrs,
+					    MLX5_IB_ATTR_DEVX_OBJ_QUERY_CMD_IN);
+	struct devx_in user_in = { .ptr = cmd_in, .len = cmd_in_len, .err = 0 };
 	struct ib_uobject *uobj = uverbs_attr_get_uobject(attrs,
 							  MLX5_IB_ATTR_DEVX_OBJ_QUERY_HANDLE);
 	struct mlx5_ib_ucontext *c = rdma_udata_to_drv_context(
@@ -1726,27 +1849,25 @@ static int UVERBS_HANDLER(MLX5_IB_METHOD_DEVX_OBJ_QUERY)(
 	int uid;
 	struct mlx5_core_dev *mdev = uctx_to_mdev(c);
 
-	if (MLX5_GET(general_obj_in_cmd_hdr, cmd_in, vhca_tunnel_id))
+	if (DEVX_GET(DEVX_IN, &user_in, general_obj_in_cmd_hdr, vhca_tunnel_id))
 		return -EINVAL;
 
-	uid = devx_get_uid(c, cmd_in);
+	uid = devx_get_uid(c, &user_in);
 	if (uid < 0)
 		return uid;
 
-	if (!devx_is_obj_query_cmd(cmd_in))
+	if (!devx_is_obj_query_cmd(&user_in))
 		return -EINVAL;
 
-	if (!devx_is_valid_obj_id(uobj, cmd_in))
+	if (!devx_is_valid_obj_id(uobj, &user_in))
 		return -EINVAL;
 
 	cmd_out = uverbs_zalloc(attrs, cmd_out_len);
 	if (IS_ERR(cmd_out))
 		return PTR_ERR(cmd_out);
 
-	MLX5_SET(general_obj_in_cmd_hdr, cmd_in, uid, uid);
-	err = mlx5_cmd_do(mdev, cmd_in,
-			  uverbs_attr_get_len(attrs, MLX5_IB_ATTR_DEVX_OBJ_QUERY_CMD_IN),
-			  cmd_out, cmd_out_len);
+	DEVX_SET(DEVX_IN, &user_in, general_obj_in_cmd_hdr, uid, uid);
+	err = devx_cmd_do(mdev, &user_in, cmd_out, cmd_out_len);
 	if (err && err != -EREMOTEIO)
 		return err;
 
@@ -1856,6 +1977,9 @@ static int UVERBS_HANDLER(MLX5_IB_METHOD_DEVX_OBJ_ASYNC_QUERY)(
 {
 	void *cmd_in = uverbs_attr_get_alloced_ptr(attrs,
 				MLX5_IB_ATTR_DEVX_OBJ_QUERY_ASYNC_CMD_IN);
+	int cmd_in_len = uverbs_attr_get_len(attrs,
+				MLX5_IB_ATTR_DEVX_OBJ_QUERY_ASYNC_CMD_IN);
+	struct devx_in user_in = { .ptr = cmd_in, .len = cmd_in_len, .err = 0 };
 	struct ib_uobject *uobj = uverbs_attr_get_uobject(
 				attrs,
 				MLX5_IB_ATTR_DEVX_OBJ_QUERY_ASYNC_HANDLE);
@@ -1869,14 +1993,14 @@ static int UVERBS_HANDLER(MLX5_IB_METHOD_DEVX_OBJ_ASYNC_QUERY)(
 	struct devx_async_cmd_event_file *ev_file;
 	struct devx_async_data *async_data;
 
-	if (MLX5_GET(general_obj_in_cmd_hdr, cmd_in, vhca_tunnel_id))
+	if (DEVX_GET(DEVX_IN, &user_in, general_obj_in_cmd_hdr, vhca_tunnel_id))
 		return -EINVAL;
 
-	uid = devx_get_uid(c, cmd_in);
+	uid = devx_get_uid(c, &user_in);
 	if (uid < 0)
 		return uid;
 
-	if (!devx_is_obj_query_cmd(cmd_in))
+	if (!devx_is_obj_query_cmd(&user_in))
 		return -EINVAL;
 
 	err = uverbs_get_const(&cmd_out_len, attrs,
@@ -1884,7 +2008,7 @@ static int UVERBS_HANDLER(MLX5_IB_METHOD_DEVX_OBJ_ASYNC_QUERY)(
 	if (err)
 		return err;
 
-	if (!devx_is_valid_obj_id(uobj, cmd_in))
+	if (!devx_is_valid_obj_id(uobj, &user_in))
 		return -EINVAL;
 
 	fd_uobj = uverbs_attr_get_uobject(attrs,
@@ -1917,13 +2041,11 @@ static int UVERBS_HANDLER(MLX5_IB_METHOD_DEVX_OBJ_ASYNC_QUERY)(
 	async_data->dev = dev;
 	async_data->ev_file = ev_file;
 
-	MLX5_SET(general_obj_in_cmd_hdr, cmd_in, uid, uid);
-	err = mlx5_cmd_exec_cb(&ev_file->async_ctx, cmd_in,
-		    uverbs_attr_get_len(attrs,
-				MLX5_IB_ATTR_DEVX_OBJ_QUERY_ASYNC_CMD_IN),
-		    async_data->hdr.out_data,
-		    async_data->cmd_out_len,
-		    devx_query_callback, &async_data->cb_work);
+	DEVX_SET(DEVX_IN, &user_in, general_obj_in_cmd_hdr, uid, uid);
+	err = devx_cmd_exec_cb(&ev_file->async_ctx, &user_in,
+			       async_data->hdr.out_data,
+			       async_data->cmd_out_len,
+			       devx_query_callback, &async_data->cb_work);
 
 	if (err)
 		goto free_async;
@@ -2398,23 +2520,25 @@ static int devx_umem_reg_cmd_alloc(struct mlx5_core_dev *mdev,
 	if (inlen > INT_MAX)
 		return -EINVAL;
 
-	cmd->inlen = inlen;
-	cmd->in = uverbs_zalloc(attrs, cmd->inlen);
-	if (IS_ERR(cmd->in))
-		return PTR_ERR(cmd->in);
+	cmd->in.len = inlen;
+	cmd->in.ptr = uverbs_zalloc(attrs, cmd->in.len);
+	if (IS_ERR(cmd->in.ptr))
+		return PTR_ERR(cmd->in.ptr);
+	cmd->in.err = 0;
 
-	umem = MLX5_ADDR_OF(create_umem_in, cmd->in, umem);
-	mtt = (__be64 *)MLX5_ADDR_OF(umem, umem, mtt);
+	umem = DEVX_ADDR_OF(DEVX_KERNEL, cmd->in.ptr, create_umem_in, umem);
+	mtt = (__be64 *)DEVX_ADDR_OF(DEVX_KERNEL, umem, umem, mtt);
 
-	MLX5_SET(create_umem_in, cmd->in, opcode, MLX5_CMD_OP_CREATE_UMEM);
-	MLX5_SET64(umem, umem, num_of_mtt, num_mtt);
-	MLX5_SET(umem, umem, log_page_size,
+	DEVX_SET(DEVX_KERNEL, cmd->in.ptr, create_umem_in, opcode,
+		 MLX5_CMD_OP_CREATE_UMEM);
+	DEVX_SET64(DEVX_KERNEL, umem, umem, num_of_mtt, num_mtt);
+	DEVX_SET(DEVX_KERNEL, umem, umem, log_page_size,
 		 order_base_2(page_size) - MLX5_ADAPTER_PAGE_SHIFT);
-	MLX5_SET(umem, umem, page_offset,
+	DEVX_SET(DEVX_KERNEL, umem, umem, page_offset,
 		 ib_umem_dma_offset(obj->umem, page_size));
 
 	if (mlx5_umem_needs_ats(mdev, obj->umem, access))
-		MLX5_SET(umem, umem, ats, 1);
+		DEVX_SET(DEVX_KERNEL, umem, umem, ats, 1);
 
 	mlx5_ib_populate_pas(obj->umem, page_size, mtt,
 			     (obj->umem->writable ? MLX5_IB_MTT_WRITE : 0) |
@@ -2461,14 +2585,14 @@ static int UVERBS_HANDLER(MLX5_IB_METHOD_DEVX_UMEM_REG)(
 	if (err)
 		goto err_umem_release;
 
-	MLX5_SET(create_umem_in, cmd.in, uid, c->devx_uid);
-	err = mlx5_cmd_exec(mdev, cmd.in, cmd.inlen, cmd.out,
+	DEVX_SET(DEVX_KERNEL, cmd.in.ptr, create_umem_in, uid, c->devx_uid);
+	err = mlx5_cmd_exec(mdev, cmd.in.ptr, cmd.in.len, cmd.out,
 			    sizeof(cmd.out));
 	if (err)
 		goto err_umem_release;
 
 	uobj->object = obj;
-	devx_obj_prep_destroy_cmd(cmd.in, obj->dinbox, &obj->dinlen, &obj_id);
+	devx_obj_prep_destroy_cmd(&cmd.in, obj->dinbox, &obj->dinlen, &obj_id);
 	devx_obj_finalize_destroy_cmd(obj->dinbox, cmd.out,
 				      MLX5_CMD_OP_CREATE_UMEM, &obj_id);
 	uverbs_finalize_uobj_create(attrs, MLX5_IB_ATTR_DEVX_UMEM_REG_HANDLE);
@@ -2555,7 +2679,8 @@ static u32 devx_get_obj_id_from_event(unsigned long event_type, void *data)
 		obj_id = be32_to_cpu(eqe->data.cq_err.cqn) & 0xffffff;
 		break;
 	default:
-		obj_id = MLX5_GET(affiliated_event_header, &eqe->data, obj_id);
+		obj_id = DEVX_GET(DEVX_KERNEL, &eqe->data,
+				  affiliated_event_header, obj_id);
 		break;
 	}
 
