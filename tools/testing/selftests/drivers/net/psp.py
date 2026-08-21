@@ -23,7 +23,7 @@ from lib.py import NetDrvEpEnv, NetDrvContEnv
 from lib.py import Netlink, NlError, PSPFamily, RtnlFamily
 from lib.py import NetNSEnter
 from lib.py import bkg, ctl_file_write, rand_port, wait_port_listen
-from lib.py import ip, tc
+from lib.py import ethtool, ip, tc
 
 TCP_ULP = 31
 IP_MTU_DISCOVER = 10
@@ -1604,6 +1604,18 @@ def main() -> None:
 
         cfg.comm_port = rand_port()
         srv = None
+
+        # psp_responder enables PSP on the remote device. Devices
+        # decapsulating PSP in HW may not support LRO, so turn it off.
+        rfeat = ethtool(f"-k {cfg.remote_ifname}", json=True,
+                        host=cfg.remote)[0]
+        remote_lro = rfeat["large-receive-offload"]["active"]
+        if remote_lro:
+            try:
+                ethtool(f"-K {cfg.remote_ifname} lro off", host=cfg.remote)
+            except CmdExitFailure as e:
+                ksft_pr(f"Failed to disable remote LRO: {e}")
+                remote_lro = False
         try:
             with bkg(responder + f" -p {cfg.comm_port} -i {cfg.remote_ifindex}",
                      host=cfg.remote, exit_wait=True) as srv:
@@ -1638,6 +1650,12 @@ def main() -> None:
                 cfg.comm_sock.send(b"exit\0")
                 cfg.comm_sock.close()
         finally:
+            if remote_lro:
+                try:
+                    ethtool(f"-K {cfg.remote_ifname} lro on",
+                            host=cfg.remote)
+                except CmdExitFailure as e:
+                    ksft_pr(f"Failed to restore remote LRO: {e}")
             if srv and (srv.stdout or srv.stderr):
                 ksft_pr("")
                 ksft_pr(f"Responder logs ({srv.ret}):")
