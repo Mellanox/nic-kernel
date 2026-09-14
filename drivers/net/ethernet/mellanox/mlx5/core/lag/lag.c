@@ -1254,12 +1254,12 @@ int mlx5_deactivate_lag(struct mlx5_lag *ldev)
 /* SD capable port whose group isn't combined, e.g. a secondary is unprobed */
 static bool mlx5_lag_has_uncombined_sd_port(struct mlx5_lag *ldev)
 {
-	struct lag_func *pf;
+	struct lag_fn *fn;
 	int i;
 
 	mlx5_ldev_for_each(i, 0, ldev) {
-		pf = mlx5_lag_pf(ldev, i);
-		if (!pf->group_id && mlx5_sd_is_supported(pf->dev))
+		fn = mlx5_lag_fn(ldev, i);
+		if (!fn->group_id && mlx5_sd_is_supported(fn->dev))
 			return true;
 	}
 	return false;
@@ -2777,12 +2777,12 @@ EXPORT_SYMBOL(mlx5_lag_is_sriov);
 
 bool mlx5_lag_has_sd_group(struct mlx5_lag *ldev)
 {
-	struct lag_func *pf;
+	struct lag_fn *fn;
 	int i;
 
 	mlx5_ldev_for_each(i, 0, ldev) {
-		pf = mlx5_lag_pf(ldev, i);
-		if (pf->group_id)
+		fn = mlx5_lag_fn(ldev, i);
+		if (fn->group_id)
 			return true;
 	}
 	return false;
