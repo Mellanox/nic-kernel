@@ -86,5 +86,7 @@ void mlx5_devcom_comp_read_lock(struct mlx5_devcom_comp_dev *devcom);
 void mlx5_devcom_comp_read_unlock(struct mlx5_devcom_comp_dev *devcom);
 int mlx5_devcom_comp_trylock(struct mlx5_devcom_comp_dev *devcom);
 void mlx5_devcom_comp_assert_locked(struct mlx5_devcom_comp_dev *devcom);
+void mlx5_devcom_comp_downgrade(struct mlx5_devcom_comp_dev *devcom);
+void mlx5_devcom_comp_assert_read_held(struct mlx5_devcom_comp_dev *devcom);
 
 #endif /* __LIB_MLX5_DEVCOM_H__ */

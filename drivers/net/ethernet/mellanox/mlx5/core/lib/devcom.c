@@ -516,3 +516,17 @@ void mlx5_devcom_comp_assert_locked(struct mlx5_devcom_comp_dev *devcom)
 		return;
 	lockdep_assert_held_write(&devcom->comp->sem);
 }
+
+void mlx5_devcom_comp_downgrade(struct mlx5_devcom_comp_dev *devcom)
+{
+	if (!devcom)
+		return;
+	downgrade_write(&devcom->comp->sem);
+}
+
+void mlx5_devcom_comp_assert_read_held(struct mlx5_devcom_comp_dev *devcom)
+{
+	if (!devcom)
+		return;
+	lockdep_assert_held_read(&devcom->comp->sem);
+}

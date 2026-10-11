@@ -2471,7 +2471,7 @@ void mlx5_esw_reps_unblock(struct mlx5_eswitch *esw)
 
 static void esw_mode_change(struct mlx5_eswitch *esw, u16 mode)
 {
-	mlx5_devcom_comp_assert_locked(esw->dev->priv.hca_devcom_comp);
+	mlx5_devcom_comp_assert_read_held(esw->dev->priv.hca_devcom_comp);
 	mlx5_esw_reps_unblock(esw);
 	if (esw->dev->priv.flags & MLX5_PRIV_FLAGS_DISABLE_IB_ADEV ||
 	    mlx5_core_mp_enabled(esw->dev)) {
@@ -3604,7 +3604,7 @@ static int mlx5_esw_offloads_devcom_event(int event,
 
 		esw->num_peers++;
 		peer_esw->num_peers++;
-		mlx5_devcom_comp_set_ready(esw->devcom, true);
+		mlx5_devcom_comp_set_ready(peer_esw->devcom, true);
 		break;
 
 	case ESW_OFFLOADS_DEVCOM_UNPAIR:
@@ -3614,7 +3614,7 @@ static int mlx5_esw_offloads_devcom_event(int event,
 		peer_esw->num_peers--;
 		esw->num_peers--;
 		if (!esw->num_peers && !peer_esw->num_peers)
-			mlx5_devcom_comp_set_ready(esw->devcom, false);
+			mlx5_devcom_comp_set_ready(peer_esw->devcom, false);
 		xa_erase(&peer_esw->paired, esw_i);
 		xa_erase(&esw->paired, peer_esw_i);
 		mlx5_esw_offloads_unpair(peer_esw, esw);
@@ -4612,6 +4612,7 @@ void mlx5_eswitch_safe_aux_devs_remove(struct mlx5_core_dev *dev)
 int mlx5_devlink_eswitch_mode_set(struct devlink *devlink, u16 mode,
 				  struct netlink_ext_ack *extack)
 {
+	struct mlx5_devcom_comp_dev *sd_devcom;
 	u16 cur_mlx5_mode, mlx5_mode = 0;
 	struct mlx5_eswitch *esw;
 	int err = 0;
@@ -4632,12 +4633,11 @@ int mlx5_devlink_eswitch_mode_set(struct devlink *devlink, u16 mode,
 	if (mlx5_devlink_switchdev_active_mode_change(esw, mode))
 		return 0;
 
-	mlx5_lag_disable_change(esw->dev);
-	mlx5_devcom_comp_lock(esw->dev->priv.hca_devcom_comp);
+	sd_devcom = mlx5_lag_disable_change(esw->dev);
 	err = mlx5_esw_try_lock(esw);
 	if (err < 0) {
 		NL_SET_ERR_MSG_MOD(extack, "Can't change mode, E-Switch is busy");
-		goto unlock_hca;
+		goto enable_lag;
 	}
 	cur_mlx5_mode = err;
 	err = 0;
@@ -4700,9 +4700,8 @@ skip:
 	esw->eswitch_operation_in_progress = false;
 unlock:
 	mlx5_esw_unlock(esw);
-unlock_hca:
-	mlx5_devcom_comp_unlock(esw->dev->priv.hca_devcom_comp);
-	mlx5_lag_enable_change(esw->dev);
+enable_lag:
+	mlx5_lag_enable_change(esw->dev, sd_devcom);
 	/* Shared FDB activation is creating LAG which is changing reps. */
 	if (!err)
 		mlx5_sd_eswitch_mode_set(esw->dev, mlx5_mode);
