@@ -412,15 +412,6 @@ static inline bool mlx5_sriov_is_enabled(struct mlx5_core_dev *dev)
 }
 
 int mlx5_rescan_drivers_locked(struct mlx5_core_dev *dev);
-static inline int mlx5_rescan_drivers(struct mlx5_core_dev *dev)
-{
-	int ret;
-
-	mlx5_devcom_comp_lock(dev->priv.hca_devcom_comp);
-	ret = mlx5_rescan_drivers_locked(dev);
-	mlx5_devcom_comp_unlock(dev->priv.hca_devcom_comp);
-	return ret;
-}
 
 u8 mlx5_get_nic_state(struct mlx5_core_dev *dev);
 void mlx5_set_nic_state(struct mlx5_core_dev *dev, u8 state);
