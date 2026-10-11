@@ -2801,42 +2801,55 @@ bool mlx5_lag_is_shared_fdb(struct mlx5_core_dev *dev)
 }
 EXPORT_SYMBOL(mlx5_lag_is_shared_fdb);
 
-void mlx5_lag_disable_change(struct mlx5_core_dev *dev)
+static void mlx5_lag_change_teardown(struct mlx5_lag *ldev)
 {
-	struct mlx5_devcom_comp_dev *sd_devcom = mlx5_sd_get_devcom(dev);
-	struct mlx5_core_dev *primary = dev;
-	struct mlx5_lag *ldev;
-	struct lag_fn *fn;
-	bool mpesw;
-	int i;
+	bool mpesw = ldev->mode == MLX5_LAG_MODE_MPESW;
 
-	ldev = mlx5_lag_dev(dev);
-	if (!ldev)
-		return;
-
-	if (sd_devcom) {
-		mlx5_devcom_comp_lock(sd_devcom);
-		primary = mlx5_sd_get_primary(dev) ?: dev;
-		mlx5_devcom_comp_unlock(sd_devcom);
-	}
-	mlx5_devcom_comp_lock(primary->priv.hca_devcom_comp);
-	mpesw = ldev->mode == MLX5_LAG_MODE_MPESW;
 	if (mpesw)
 		mlx5_mpesw_sd_devcoms_lock(ldev);
 	mutex_lock(&ldev->lock);
-
-	ldev->mode_changes_in_progress++;
 	if (__mlx5_lag_is_active(ldev)) {
 		if (ldev->mode == MLX5_LAG_MODE_MPESW)
 			mlx5_lag_disable_mpesw(ldev);
 		else
 			mlx5_disable_lag(ldev);
 	}
-
 	mutex_unlock(&ldev->lock);
 	if (mpesw)
 		mlx5_mpesw_sd_devcoms_unlock(ldev);
-	mlx5_devcom_comp_unlock(primary->priv.hca_devcom_comp);
+}
+
+static void mlx5_lag_disable_change_locked(struct mlx5_core_dev *dev,
+					   struct mlx5_devcom_comp_dev *comp)
+{
+	struct mlx5_devcom_comp_dev *sd_devcom = mlx5_sd_get_devcom(dev);
+	struct mlx5_lag *ldev;
+	struct lag_fn *fn;
+	bool teardown;
+	int i;
+
+	ldev = mlx5_lag_dev(dev);
+	if (!ldev)
+		return;
+
+	mutex_lock(&ldev->lock);
+	ldev->mode_changes_in_progress++;
+	teardown = __mlx5_lag_is_active(ldev);
+	mutex_unlock(&ldev->lock);
+
+	if (teardown) {
+		/* Acquire write only when a teardown is needed, so mode
+		 * changes of different devices can run in parallel.
+		 */
+		mlx5_devcom_comp_read_unlock(comp);
+		mlx5_devcom_comp_lock(comp);
+		ldev = mlx5_lag_dev(dev);
+		if (ldev)
+			mlx5_lag_change_teardown(ldev);
+		mlx5_devcom_comp_downgrade(comp);
+		if (!ldev)
+			return;
+	}
 
 	if (!sd_devcom)
 		return;
@@ -2855,18 +2868,58 @@ void mlx5_lag_disable_change(struct mlx5_core_dev *dev)
 	mlx5_devcom_comp_unlock(sd_devcom);
 }
 
+void mlx5_lag_disable_change(struct mlx5_core_dev *dev)
+{
+	struct mlx5_devcom_comp_dev *sd_devcom = mlx5_sd_get_devcom(dev);
+	struct mlx5_devcom_comp_dev *own = dev->priv.hca_devcom_comp;
+	struct mlx5_devcom_comp_dev *comp;
+
+	if (own || !sd_devcom) {
+		comp = own;
+	} else {
+		mlx5_devcom_comp_read_lock(sd_devcom);
+		comp = mlx5_devcom_comp_dev_get(mlx5_lag_sd_get_hca_comp(dev));
+		if (!comp)
+			return;
+		mlx5_devcom_comp_read_unlock(sd_devcom);
+	}
+
+	mlx5_devcom_comp_read_lock(comp);
+	if (comp)
+		mlx5_lag_disable_change_locked(dev, comp);
+	mlx5_devcom_comp_read_lock(sd_devcom);
+
+	if (comp == own)
+		return;
+
+	/* The primary may reload in the gap, so its handle may differ from
+	 * comp. Our reference keeps comp's component alive, and a reloaded
+	 * primary registers on that same component, so the read lock taken
+	 * here is the one mlx5_lag_enable_change() releases through the new
+	 * handle. Release it here only if the primary is gone. The SD read
+	 * lock, held until mlx5_lag_enable_change(), keeps the primary fixed
+	 * from here on.
+	 */
+	if (!mlx5_lag_sd_get_hca_comp(dev))
+		mlx5_devcom_comp_read_unlock(comp);
+	mlx5_devcom_comp_dev_put(comp);
+}
+
 void mlx5_lag_enable_change(struct mlx5_core_dev *dev)
 {
+	struct mlx5_devcom_comp_dev *sd_devcom = mlx5_sd_get_devcom(dev);
 	struct mlx5_lag *ldev;
 
 	ldev = mlx5_lag_dev(dev);
-	if (!ldev)
-		return;
-
-	mutex_lock(&ldev->lock);
-	ldev->mode_changes_in_progress--;
-	mutex_unlock(&ldev->lock);
-	mlx5_queue_bond_work(ldev, 0);
+	if (ldev) {
+		mutex_lock(&ldev->lock);
+		ldev->mode_changes_in_progress--;
+		mutex_unlock(&ldev->lock);
+	}
+	mlx5_devcom_comp_read_unlock(mlx5_lag_sd_get_hca_comp(dev));
+	if (ldev)
+		mlx5_queue_bond_work(ldev, 0);
+	mlx5_devcom_comp_read_unlock(sd_devcom);
 }
 
 u8 mlx5_lag_get_slave_port(struct mlx5_core_dev *dev,

@@ -266,9 +266,16 @@ struct mlx5_devcom_comp_dev *mlx5_lag_get_devcom_comp(struct mlx5_lag *ldev);
 #ifdef CONFIG_MLX5_ESWITCH
 void mlx5_lag_set_vports_agg_speed(struct mlx5_lag *ldev);
 void mlx5_lag_reset_vports_speed(struct mlx5_lag *ldev);
+struct mlx5_devcom_comp_dev *
+mlx5_lag_sd_get_hca_comp(struct mlx5_core_dev *dev);
 #else
 static inline void mlx5_lag_set_vports_agg_speed(struct mlx5_lag *ldev) {}
 static inline void mlx5_lag_reset_vports_speed(struct mlx5_lag *ldev) {}
+static inline struct mlx5_devcom_comp_dev *
+mlx5_lag_sd_get_hca_comp(struct mlx5_core_dev *dev)
+{
+	return dev->priv.hca_devcom_comp;
+}
 #endif
 
 static inline bool mlx5_virt_lag_nonmember(struct mlx5_core_dev *dev)
