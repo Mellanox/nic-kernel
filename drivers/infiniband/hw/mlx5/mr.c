@@ -268,7 +268,7 @@ static int mlx5r_create_mkeys(struct ib_device *device, struct ib_frmr_key *key,
 		return -ENOMEM;
 	mkc = MLX5_ADDR_OF(create_mkey_in, in, memory_key_mkey_entry);
 
-	set_mkc_access_pd_addr_fields(mkc, key->access_flags, 0, dev->umrc.pd);
+	set_mkc_access_pd_addr_fields(mkc, key->access_flags, 0, gvmi->umrc.pd);
 	MLX5_SET(mkc, mkc, free, 1);
 	MLX5_SET(mkc, mkc, umr_en, 1);
 	MLX5_SET(mkc, mkc, access_mode_1_0, access_mode & 0x3);
@@ -606,7 +606,7 @@ static struct mlx5_ib_mr *reg_create(struct ib_pd *pd, struct ib_umem *umem,
 
 	mkc = MLX5_ADDR_OF(create_mkey_in, in, memory_key_mkey_entry);
 	set_mkc_access_pd_addr_fields(mkc, access_flags, iova,
-				      populate ? pd : dev->umrc.pd);
+				      populate ? pd : mr->gvmi->umrc.pd);
 	/* In case a data direct flow, overwrite the pdn field by its internal kernel PD */
 	if (umem->is_dmabuf && ksm_mode)
 		MLX5_SET(mkc, mkc, pd, dev->mdev->data_direct->pdn);
@@ -903,7 +903,7 @@ struct ib_mr *mlx5_ib_reg_user_mr(struct ib_pd *pd, u64 start, u64 length,
 	if (err)
 		return ERR_PTR(err);
 
-	err = mlx5r_umr_resource_init(dev);
+	err = mlx5r_umr_resource_init(to_mpd(pd)->gvmi);
 	if (err)
 		return ERR_PTR(err);
 
@@ -1064,7 +1064,7 @@ reg_user_mr_dmabuf(struct ib_pd *pd, struct device *dma_device,
 	u8 ph = MLX5_IB_NO_PH;
 	int err;
 
-	err = mlx5r_umr_resource_init(dev);
+	err = mlx5r_umr_resource_init(to_mpd(pd)->gvmi);
 	if (err)
 		return ERR_PTR(err);
 

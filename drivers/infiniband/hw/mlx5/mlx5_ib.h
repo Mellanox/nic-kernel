@@ -1114,6 +1114,9 @@ struct mlx5_macsec {
 struct mlx5r_gvmi {
 	struct mlx5_ib_dev	*dev;
 	struct mlx5_core_dev	*mdev;
+	struct umr_common	umrc;
+	struct mlx5_sq_bfreg	bfreg;
+	struct mlx5_sq_bfreg	fp_bfreg;
 };
 
 struct mlx5_ib_dev {
@@ -1144,7 +1147,6 @@ struct mlx5_ib_dev {
 	u8				is_rep:1;
 	u8				lag_active:1;
 	u8				fill_delay;
-	struct umr_common		umrc;
 	/* sync used page count stats
 	 */
 	struct mlx5_ib_resources	devr;
@@ -1167,8 +1169,6 @@ struct mlx5_ib_dev {
 	struct notifier_block data_direct_nb;
 	/* Array with num_ports elements */
 	struct mlx5_ib_port	*port;
-	struct mlx5_sq_bfreg	bfreg;
-	struct mlx5_sq_bfreg	fp_bfreg;
 	struct mlx5_ib_delay_drop	delay_drop;
 	const struct mlx5_ib_profile	*profile;
 

@@ -5014,29 +5014,57 @@ static void mlx5_ib_stage_cong_debugfs_cleanup(struct mlx5_ib_dev *dev)
 				     mlx5_core_native_port_num(dev->mdev) - 1);
 }
 
-static int mlx5_ib_stage_bfrag_init(struct mlx5_ib_dev *dev)
+static void mlx5r_gvmi_bfreg_cleanup(struct mlx5r_gvmi *gvmi)
+{
+	if (!MLX5_CAP_GEN(gvmi->mdev, qp_latency_sensitive_disable))
+		mlx5_free_bfreg(gvmi->mdev, &gvmi->fp_bfreg);
+	mlx5_free_bfreg(gvmi->mdev, &gvmi->bfreg);
+}
+
+static int mlx5r_gvmi_bfreg_init(struct mlx5r_gvmi *gvmi)
 {
 	int err;
 
-	err = mlx5_alloc_bfreg(dev->mdev, &dev->bfreg, false, false);
+	err = mlx5_alloc_bfreg(gvmi->mdev, &gvmi->bfreg, false, false);
 	if (err)
 		return err;
 
-	if (MLX5_CAP_GEN(dev->mdev, qp_latency_sensitive_disable))
+	if (MLX5_CAP_GEN(gvmi->mdev, qp_latency_sensitive_disable))
 		return 0;
 
-	err = mlx5_alloc_bfreg(dev->mdev, &dev->fp_bfreg, false, true);
+	err = mlx5_alloc_bfreg(gvmi->mdev, &gvmi->fp_bfreg, false, true);
 	if (err)
-		mlx5_free_bfreg(dev->mdev, &dev->bfreg);
+		mlx5_free_bfreg(gvmi->mdev, &gvmi->bfreg);
 
 	return err;
 }
 
 static void mlx5_ib_stage_bfrag_cleanup(struct mlx5_ib_dev *dev)
 {
-	if (!MLX5_CAP_GEN(dev->mdev, qp_latency_sensitive_disable))
-		mlx5_free_bfreg(dev->mdev, &dev->fp_bfreg);
-	mlx5_free_bfreg(dev->mdev, &dev->bfreg);
+	struct mlx5r_gvmi *gvmi;
+	int i;
+
+	mlx5r_for_each_gvmi(dev, gvmi, i)
+		mlx5r_gvmi_bfreg_cleanup(gvmi);
+}
+
+static int mlx5_ib_stage_bfrag_init(struct mlx5_ib_dev *dev)
+{
+	struct mlx5r_gvmi *gvmi;
+	int err, i;
+
+	mlx5r_for_each_gvmi(dev, gvmi, i) {
+		err = mlx5r_gvmi_bfreg_init(gvmi);
+		if (err)
+			goto err;
+	}
+
+	return 0;
+
+err:
+	while (--i >= 0)
+		mlx5r_gvmi_bfreg_cleanup(&dev->gvmi[i]);
+	return err;
 }
 
 static int mlx5_ib_stage_ib_reg_init(struct mlx5_ib_dev *dev)
