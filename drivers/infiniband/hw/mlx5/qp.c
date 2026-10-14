@@ -1143,16 +1143,17 @@ static int _create_kernel_qp(struct mlx5_ib_dev *dev,
 			     struct mlx5_ib_qp *qp, u32 **in, int *inlen,
 			     struct mlx5_ib_qp_base *base)
 {
+	struct mlx5r_gvmi *gvmi = to_mpd(qp->ibqp.pd)->gvmi;
 	struct mlx5_core_dev *mdev = qp_to_mdev(qp);
 	int uar_index;
 	void *qpc;
 	int err;
 
 	if (init_attr->qp_type == MLX5_IB_QPT_REG_UMR &&
-	    !MLX5_CAP_GEN(dev->mdev, qp_latency_sensitive_disable))
-		qp->bf.bfreg = &dev->fp_bfreg;
+	    !MLX5_CAP_GEN(mdev, qp_latency_sensitive_disable))
+		qp->bf.bfreg = &gvmi->fp_bfreg;
 	else
-		qp->bf.bfreg = &dev->bfreg;
+		qp->bf.bfreg = &gvmi->bfreg;
 
 	/* We need to divide by two since each register is comprised of
 	 * two buffers of identical size, namely odd and even

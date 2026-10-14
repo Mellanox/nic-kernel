@@ -134,8 +134,10 @@ static int mlx5r_umr_qp_rst2rts(struct mlx5_ib_dev *dev, struct ib_qp *qp)
 	return 0;
 }
 
-int mlx5r_umr_resource_init(struct mlx5_ib_dev *dev)
+int mlx5r_umr_resource_init(struct mlx5r_gvmi *gvmi)
 {
+	struct umr_common *umrc = &gvmi->umrc;
+	struct mlx5_ib_dev *dev = gvmi->dev;
 	struct ib_qp_init_attr init_attr = {};
 	struct ib_cq *cq;
 	struct ib_qp *qp;
@@ -146,12 +148,12 @@ int mlx5r_umr_resource_init(struct mlx5_ib_dev *dev)
 	 * UMR qp is set once, never changed until device unload.
 	 * Avoid taking the mutex if initialization is already done.
 	 */
-	if (smp_load_acquire(&dev->umrc.qp))
+	if (smp_load_acquire(&umrc->qp))
 		return 0;
 
-	mutex_lock(&dev->umrc.init_lock);
+	mutex_lock(&umrc->init_lock);
 	/* First user allocates the UMR resources. Skip if already allocated. */
-	if (dev->umrc.qp)
+	if (umrc->qp)
 		goto unlock;
 
 	cq = ib_alloc_cq(&dev->ib_dev, NULL, 128, 0, IB_POLL_SOFTIRQ);
@@ -168,7 +170,7 @@ int mlx5r_umr_resource_init(struct mlx5_ib_dev *dev)
 	init_attr.cap.max_send_sge = 1;
 	init_attr.qp_type = MLX5_IB_QPT_REG_UMR;
 	init_attr.port_num = 1;
-	qp = ib_create_qp(dev->umrc.pd, &init_attr);
+	qp = ib_create_qp(umrc->pd, &init_attr);
 	if (IS_ERR(qp)) {
 		mlx5_ib_dbg(dev, "Couldn't create sync UMR QP\n");
 		ret = PTR_ERR(qp);
@@ -180,26 +182,25 @@ int mlx5r_umr_resource_init(struct mlx5_ib_dev *dev)
 		goto destroy_qp;
 
 	if (dev->ib_dev.adversarial_mode) {
-		dev->umrc.pending = kcalloc(MAX_UMR_WR,
-					    sizeof(*dev->umrc.pending),
-					    GFP_KERNEL);
-		if (!dev->umrc.pending) {
+		umrc->pending = kcalloc(MAX_UMR_WR, sizeof(*umrc->pending),
+					GFP_KERNEL);
+		if (!umrc->pending) {
 			ret = -ENOMEM;
 			goto destroy_qp;
 		}
 	}
 
-	dev->umrc.cq = cq;
+	umrc->cq = cq;
 
-	sema_init(&dev->umrc.sem, MAX_UMR_WR);
-	mutex_init(&dev->umrc.lock);
-	dev->umrc.state = MLX5_UMR_STATE_ACTIVE;
+	sema_init(&umrc->sem, MAX_UMR_WR);
+	mutex_init(&umrc->lock);
+	umrc->state = MLX5_UMR_STATE_ACTIVE;
 
 	if (dev->ib_dev.adversarial_mode) {
 		struct mlx5_ib_cq *mcq = to_mcq(cq);
 		unsigned long flags;
 
-		dev->umrc.qpn = qp->qp_num;
+		umrc->qpn = qp->qp_num;
 		/*
 		 * UMRs can be posted as soon as the QP is published below, by
 		 * this caller or by a concurrent MR registration, so enable
@@ -211,9 +212,9 @@ int mlx5r_umr_resource_init(struct mlx5_ib_dev *dev)
 		spin_unlock_irqrestore(&mcq->lock, flags);
 	}
 
-	smp_store_release(&dev->umrc.qp, qp);
+	smp_store_release(&umrc->qp, qp);
 
-	mutex_unlock(&dev->umrc.init_lock);
+	mutex_unlock(&umrc->init_lock);
 	return 0;
 
 destroy_qp:
@@ -221,52 +222,71 @@ destroy_qp:
 destroy_cq:
 	ib_free_cq(cq);
 unlock:
-	mutex_unlock(&dev->umrc.init_lock);
+	mutex_unlock(&umrc->init_lock);
 	return ret;
 }
 
 void mlx5r_umr_resource_cleanup(struct mlx5_ib_dev *dev)
 {
-	if (dev->umrc.state == MLX5_UMR_STATE_UNINIT)
-		return;
+	struct mlx5r_gvmi *gvmi;
+	int i;
 
-	/*
-	 * Stop polling before the QP is destroyed, as its QPN may then be
-	 * reused and a forged CQE carrying it must not be interpreted.
-	 */
-	if (dev->ib_dev.adversarial_mode)
-		mlx5_ib_cq_stop_polling(dev->umrc.cq);
+	mlx5r_for_each_gvmi(dev, gvmi, i) {
+		if (gvmi->umrc.state == MLX5_UMR_STATE_UNINIT)
+			continue;
 
-	mutex_destroy(&dev->umrc.lock);
-	/* After device init, UMR cp/qp are not unset during the lifetime. */
-	ib_destroy_qp(dev->umrc.qp);
-	ib_free_cq(dev->umrc.cq);
-	kfree(dev->umrc.pending);
+		/*
+		 * Stop polling before the QP is destroyed, as its QPN may
+		 * then be reused and a forged CQE carrying it must not be
+		 * interpreted.
+		 */
+		if (dev->ib_dev.adversarial_mode)
+			mlx5_ib_cq_stop_polling(gvmi->umrc.cq);
+
+		mutex_destroy(&gvmi->umrc.lock);
+		/*
+		 * After device init, UMR cp/qp are not unset during the
+		 * lifetime.
+		 */
+		ib_destroy_qp(gvmi->umrc.qp);
+		ib_free_cq(gvmi->umrc.cq);
+		kfree(gvmi->umrc.pending);
+	}
 }
 
 int mlx5r_umr_init(struct mlx5_ib_dev *dev)
 {
+	struct mlx5r_gvmi *gvmi;
 	struct ib_pd *pd;
+	int i;
 
-	pd = ib_alloc_pd(&dev->ib_dev, 0);
+	mlx5r_for_each_gvmi(dev, gvmi, i) {
+		pd = ib_alloc_pd(&dev->ib_dev, 0);
+		if (IS_ERR(pd))
+			break;
+		gvmi->umrc.pd = pd;
+		mutex_init(&gvmi->umrc.init_lock);
+	}
+
 	if (IS_ERR(pd)) {
 		mlx5_ib_dbg(dev, "Couldn't create PD for sync UMR QP\n");
 		return PTR_ERR(pd);
 	}
-	dev->umrc.pd = pd;
-
-	mutex_init(&dev->umrc.init_lock);
 
 	return 0;
 }
 
 void mlx5r_umr_cleanup(struct mlx5_ib_dev *dev)
 {
-	if (!dev->umrc.pd)
-		return;
+	struct mlx5r_gvmi *gvmi;
+	int i;
 
-	mutex_destroy(&dev->umrc.init_lock);
-	ib_dealloc_pd(dev->umrc.pd);
+	mlx5r_for_each_gvmi(dev, gvmi, i) {
+		if (!gvmi->umrc.pd)
+			continue;
+		mutex_destroy(&gvmi->umrc.init_lock);
+		ib_dealloc_pd(gvmi->umrc.pd);
+	}
 }
 
 
@@ -279,8 +299,8 @@ static int mlx5r_umr_post_send(struct ib_qp *ibqp, u32 mkey,
 			    sizeof(struct mlx5r_umr_wqe) -
 				    sizeof(struct mlx5_wqe_data_seg);
 	struct mlx5_core_dev *mdev = qp_to_mdev(ibqp);
+	struct umr_common *umrc = &to_mpd(ibqp->pd)->gvmi->umrc;
 	struct mlx5_ib_dev *dev = to_dev(ibqp->device);
-	struct umr_common *umrc = &dev->umrc;
 	struct mlx5_ib_qp *qp = to_mqp(ibqp);
 	struct mlx5_wqe_ctrl_seg *ctrl;
 	union {
@@ -344,9 +364,9 @@ out:
 static bool mlx5r_umr_move_state(struct umr_common *umrc, unsigned int from,
 				 unsigned int to)
 {
-	struct mlx5_ib_dev *dev = container_of(umrc, struct mlx5_ib_dev, umrc);
+	struct mlx5r_gvmi *gvmi = container_of(umrc, struct mlx5r_gvmi, umrc);
 
-	if (!dev->ib_dev.adversarial_mode) {
+	if (!gvmi->dev->ib_dev.adversarial_mode) {
 		umrc->state = to;
 		return true;
 	}
@@ -354,11 +374,10 @@ static bool mlx5r_umr_move_state(struct umr_common *umrc, unsigned int from,
 	return cmpxchg(&umrc->state, from, to) != MLX5_UMR_STATE_ERR;
 }
 
-static int mlx5r_umr_recover(struct mlx5_ib_dev *dev, u32 mkey,
-			     struct mlx5r_umr_context *umr_context,
+static int mlx5r_umr_recover(struct mlx5_ib_dev *dev, struct umr_common *umrc,
+			     u32 mkey, struct mlx5r_umr_context *umr_context,
 			     struct mlx5r_umr_wqe *wqe, bool with_data)
 {
-	struct umr_common *umrc = &dev->umrc;
 	struct ib_qp_attr attr;
 	int err;
 
@@ -440,7 +459,7 @@ static int mlx5r_umr_post_send_wait(struct mlx5_ib_mr *mr,
 {
 	struct mlx5_ib_dev *dev = mr_to_dev(mr);
 	struct mlx5_core_dev *mdev = mr_to_mdev(mr);
-	struct umr_common *umrc = &dev->umrc;
+	struct umr_common *umrc = &mr->gvmi->umrc;
 	struct mlx5r_umr_context umr_context;
 	u32 mkey = mr->mmkey.key;
 	int err;
@@ -496,7 +515,8 @@ static int mlx5r_umr_post_send_wait(struct mlx5_ib_mr *mr,
 		mlx5_ib_warn(dev,
 			"reg umr failed (%u). Trying to recover and resubmit the flushed WQEs, mkey = %u\n",
 			umr_context.status, mkey);
-		err = mlx5r_umr_recover(dev, mkey, &umr_context, wqe, with_data);
+		err = mlx5r_umr_recover(dev, umrc, mkey, &umr_context, wqe,
+					with_data);
 		if (err)
 			mlx5_ib_warn(dev, "couldn't recover UMR, err %d\n",
 				     err);
@@ -517,7 +537,7 @@ static int mlx5r_umr_post_send_wait(struct mlx5_ib_mr *mr,
  */
 int mlx5r_umr_revoke_mr(struct mlx5_ib_mr *mr)
 {
-	struct mlx5_ib_dev *dev = mr_to_dev(mr);
+	struct umr_common *umrc = &mr->gvmi->umrc;
 	struct mlx5r_umr_wqe wqe = {};
 
 	if (mr_to_mdev(mr)->state == MLX5_DEVICE_STATE_INTERNAL_ERROR)
@@ -528,7 +548,7 @@ int mlx5r_umr_revoke_mr(struct mlx5_ib_mr *mr)
 	wqe.ctrl_seg.flags |= MLX5_UMR_INLINE;
 
 	MLX5_SET(mkc, &wqe.mkey_seg, free, 1);
-	MLX5_SET(mkc, &wqe.mkey_seg, pd, to_mpd(dev->umrc.pd)->pdn);
+	MLX5_SET(mkc, &wqe.mkey_seg, pd, to_mpd(umrc->pd)->pdn);
 	MLX5_SET(mkc, &wqe.mkey_seg, qpn, 0xffffff);
 	MLX5_SET(mkc, &wqe.mkey_seg, mkey_7_0,
 		 mlx5_mkey_variant(mr->mmkey.key));
@@ -670,7 +690,7 @@ static void *mlx5r_umr_create_xlt(struct mlx5_ib_mr *mr, struct device *ddev,
 		return NULL;
 	}
 	sg->addr = dma;
-	sg->lkey = dev->umrc.pd->local_dma_lkey;
+	sg->lkey = mr->gvmi->umrc.pd->local_dma_lkey;
 
 	return xlt;
 }
