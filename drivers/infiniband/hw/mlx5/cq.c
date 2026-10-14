@@ -537,7 +537,7 @@ repoll:
 			    err_cqe->syndrome, err_cqe->vendor_err_synd);
 		if (wc->status != IB_WC_WR_FLUSH_ERR &&
 		    (*cur_qp)->type == MLX5_IB_QPT_REG_UMR)
-			dev->umrc.state = MLX5_UMR_STATE_RECOVER;
+			cq->gvmi->umrc.state = MLX5_UMR_STATE_RECOVER;
 
 		if (opcode == MLX5_CQE_REQ_ERR) {
 			wq = &(*cur_qp)->sq;
@@ -641,7 +641,7 @@ static int mlx5_ib_poll_one_umr(struct mlx5_ib_cq *cq, struct ib_wc *wc)
 {
 	struct mlx5_ib_dev *dev = to_dev(cq->ibcq.device);
 	struct mlx5r_umr_context *expected;
-	struct umr_common *umrc = &dev->umrc;
+	struct umr_common *umrc = &cq->gvmi->umrc;
 	struct mlx5_err_cqe err_cqe;
 	struct mlx5_cqe64 *cqe64;
 	struct mlx5_ib_wq *wq;
@@ -678,7 +678,7 @@ static int mlx5_ib_poll_one_umr(struct mlx5_ib_cq *cq, struct ib_wc *wc)
 	 * seen while the QP is NULL is forged. Teardown stops polling before
 	 * the QP is destroyed.
 	 */
-	ibqp = smp_load_acquire(&dev->umrc.qp);
+	ibqp = smp_load_acquire(&umrc->qp);
 	if (unlikely(!ibqp)) {
 		mlx5_ib_err(dev, "CQE on the UMR CQ before its QP is published\n");
 		goto forged_cqe;
@@ -768,7 +768,7 @@ forged_cqe:
 	 */
 	umrc->state = MLX5_UMR_STATE_ERR;
 	cq->umr_verify = false;
-	mlx5_trigger_health_work_force(dev->mdev);
+	mlx5_trigger_health_work_force(cq_to_mdev(cq));
 	return -EIO;
 }
 
@@ -1295,6 +1295,7 @@ int mlx5_ib_create_cq(struct ib_cq *ibcq, const struct ib_cq_init_attr *attr,
 	struct mlx5_ib_dev *dev = to_dev(ibdev);
 	struct mlx5_ib_cq *cq = to_mcq(ibcq);
 	u32 out[MLX5_ST_SZ_DW(create_cq_out)];
+	struct mlx5r_gvmi *gvmi;
 	int index;
 	int inlen;
 	u32 *cqb = NULL;
@@ -1303,8 +1304,13 @@ int mlx5_ib_create_cq(struct ib_cq *ibcq, const struct ib_cq_init_attr *attr,
 	int eqn;
 	int err;
 	u64 max_cq_entries;
+	int i;
 
 	cq->gvmi = &dev->gvmi[0];
+	mlx5r_for_each_gvmi(dev, gvmi, i) {
+		if (ibcq->cq_context == gvmi)
+			cq->gvmi = gvmi;
+	}
 	max_cq_entries = MLX5_CAP_GEN_LOGSZ_U64(cq_to_mdev(cq), log_max_cq_sz);
 
 	if (attr->cqe > max_cq_entries)

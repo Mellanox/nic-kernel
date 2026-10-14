@@ -2813,20 +2813,14 @@ static int mlx5_ib_mmap(struct ib_ucontext *ibcontext, struct vm_area_struct *vm
 	return 0;
 }
 
-static int mlx5_ib_alloc_pd(struct ib_pd *ibpd, struct ib_udata *udata)
+static int mlx5r_alloc_pd(struct mlx5_ib_pd *pd, struct mlx5r_gvmi *gvmi,
+			  u16 uid)
 {
-	struct mlx5_ib_dev *dev = to_dev(ibpd->device);
-	struct mlx5_ib_pd *pd = to_mpd(ibpd);
-	struct mlx5_ib_alloc_pd_resp resp = {};
-	int err;
 	u32 out[MLX5_ST_SZ_DW(alloc_pd_out)] = {};
 	u32 in[MLX5_ST_SZ_DW(alloc_pd_in)] = {};
-	u16 uid = 0;
-	struct mlx5_ib_ucontext *context = rdma_udata_to_drv_context(
-		udata, struct mlx5_ib_ucontext, ibucontext);
+	int err;
 
-	uid = context ? context->devx_uid : 0;
-	pd->gvmi = context ? context->gvmi : &dev->gvmi[0];
+	pd->gvmi = gvmi;
 	MLX5_SET(alloc_pd_in, in, opcode, MLX5_CMD_OP_ALLOC_PD);
 	MLX5_SET(alloc_pd_in, in, uid, uid);
 	err = mlx5_cmd_exec_inout(pd_to_mdev(pd), alloc_pd, in, out);
@@ -2835,6 +2829,24 @@ static int mlx5_ib_alloc_pd(struct ib_pd *ibpd, struct ib_udata *udata)
 
 	pd->pdn = MLX5_GET(alloc_pd_out, out, pd);
 	pd->uid = uid;
+	return 0;
+}
+
+static int mlx5_ib_alloc_pd(struct ib_pd *ibpd, struct ib_udata *udata)
+{
+	struct mlx5_ib_dev *dev = to_dev(ibpd->device);
+	struct mlx5_ib_pd *pd = to_mpd(ibpd);
+	struct mlx5_ib_alloc_pd_resp resp = {};
+	int err;
+	u16 uid = 0;
+	struct mlx5_ib_ucontext *context = rdma_udata_to_drv_context(
+		udata, struct mlx5_ib_ucontext, ibucontext);
+
+	uid = context ? context->devx_uid : 0;
+	err = mlx5r_alloc_pd(pd, context ? context->gvmi : &dev->gvmi[0], uid);
+	if (err)
+		return err;
+
 	if (udata) {
 		resp.pdn = pd->pdn;
 		err = ib_respond_udata(udata, resp);
@@ -2852,6 +2864,43 @@ static int mlx5_ib_dealloc_pd(struct ib_pd *pd, struct ib_udata *udata)
 	struct mlx5_ib_pd *mpd = to_mpd(pd);
 
 	return mlx5_cmd_dealloc_pd(pd_to_mdev(mpd), mpd->pdn, mpd->uid);
+}
+
+struct ib_pd *mlx5r_alloc_kernel_pd(struct mlx5r_gvmi *gvmi)
+{
+	struct ib_device *ibdev = &gvmi->dev->ib_dev;
+	struct ib_mr *mr;
+	struct ib_pd *pd;
+	int err;
+
+	pd = rdma_zalloc_drv_obj(ibdev, ib_pd);
+	if (!pd)
+		return ERR_PTR(-ENOMEM);
+
+	pd->device = ibdev;
+	pd->res.kern_name = KBUILD_MODNAME;
+	err = mlx5r_alloc_pd(to_mpd(pd), gvmi, 0);
+	if (err)
+		goto err_free;
+
+	mr = mlx5_ib_get_dma_mr(pd, IB_ACCESS_LOCAL_WRITE);
+	if (IS_ERR(mr)) {
+		err = PTR_ERR(mr);
+		goto err_dealloc;
+	}
+
+	mr->device = ibdev;
+	mr->pd = pd;
+	mr->type = IB_MR_TYPE_DMA;
+	pd->__internal_mr = mr;
+	pd->local_dma_lkey = mr->lkey;
+	return pd;
+
+err_dealloc:
+	mlx5_cmd_dealloc_pd(gvmi->mdev, to_mpd(pd)->pdn, 0);
+err_free:
+	kfree(pd);
+	return ERR_PTR(err);
 }
 
 static int mlx5_ib_mcg_attach(struct ib_qp *ibqp, union ib_gid *gid, u16 lid)
@@ -5014,29 +5063,57 @@ static void mlx5_ib_stage_cong_debugfs_cleanup(struct mlx5_ib_dev *dev)
 				     mlx5_core_native_port_num(dev->mdev) - 1);
 }
 
-static int mlx5_ib_stage_bfrag_init(struct mlx5_ib_dev *dev)
+static void mlx5r_gvmi_bfreg_cleanup(struct mlx5r_gvmi *gvmi)
+{
+	if (!MLX5_CAP_GEN(gvmi->mdev, qp_latency_sensitive_disable))
+		mlx5_free_bfreg(gvmi->mdev, &gvmi->fp_bfreg);
+	mlx5_free_bfreg(gvmi->mdev, &gvmi->bfreg);
+}
+
+static int mlx5r_gvmi_bfreg_init(struct mlx5r_gvmi *gvmi)
 {
 	int err;
 
-	err = mlx5_alloc_bfreg(dev->mdev, &dev->bfreg, false, false);
+	err = mlx5_alloc_bfreg(gvmi->mdev, &gvmi->bfreg, false, false);
 	if (err)
 		return err;
 
-	if (MLX5_CAP_GEN(dev->mdev, qp_latency_sensitive_disable))
+	if (MLX5_CAP_GEN(gvmi->mdev, qp_latency_sensitive_disable))
 		return 0;
 
-	err = mlx5_alloc_bfreg(dev->mdev, &dev->fp_bfreg, false, true);
+	err = mlx5_alloc_bfreg(gvmi->mdev, &gvmi->fp_bfreg, false, true);
 	if (err)
-		mlx5_free_bfreg(dev->mdev, &dev->bfreg);
+		mlx5_free_bfreg(gvmi->mdev, &gvmi->bfreg);
 
 	return err;
 }
 
 static void mlx5_ib_stage_bfrag_cleanup(struct mlx5_ib_dev *dev)
 {
-	if (!MLX5_CAP_GEN(dev->mdev, qp_latency_sensitive_disable))
-		mlx5_free_bfreg(dev->mdev, &dev->fp_bfreg);
-	mlx5_free_bfreg(dev->mdev, &dev->bfreg);
+	struct mlx5r_gvmi *gvmi;
+	int i;
+
+	mlx5r_for_each_gvmi(dev, gvmi, i)
+		mlx5r_gvmi_bfreg_cleanup(gvmi);
+}
+
+static int mlx5_ib_stage_bfrag_init(struct mlx5_ib_dev *dev)
+{
+	struct mlx5r_gvmi *gvmi;
+	int err, i;
+
+	mlx5r_for_each_gvmi(dev, gvmi, i) {
+		err = mlx5r_gvmi_bfreg_init(gvmi);
+		if (err)
+			goto err;
+	}
+
+	return 0;
+
+err:
+	while (--i >= 0)
+		mlx5r_gvmi_bfreg_cleanup(&dev->gvmi[i]);
+	return err;
 }
 
 static int mlx5_ib_stage_ib_reg_init(struct mlx5_ib_dev *dev)

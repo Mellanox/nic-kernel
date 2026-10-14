@@ -1114,6 +1114,9 @@ struct mlx5_macsec {
 struct mlx5r_gvmi {
 	struct mlx5_ib_dev	*dev;
 	struct mlx5_core_dev	*mdev;
+	struct umr_common	umrc;
+	struct mlx5_sq_bfreg	bfreg;
+	struct mlx5_sq_bfreg	fp_bfreg;
 };
 
 struct mlx5_ib_dev {
@@ -1144,7 +1147,6 @@ struct mlx5_ib_dev {
 	u8				is_rep:1;
 	u8				lag_active:1;
 	u8				fill_delay;
-	struct umr_common		umrc;
 	/* sync used page count stats
 	 */
 	struct mlx5_ib_resources	devr;
@@ -1167,8 +1169,6 @@ struct mlx5_ib_dev {
 	struct notifier_block data_direct_nb;
 	/* Array with num_ports elements */
 	struct mlx5_ib_port	*port;
-	struct mlx5_sq_bfreg	bfreg;
-	struct mlx5_sq_bfreg	fp_bfreg;
 	struct mlx5_ib_delay_drop	delay_drop;
 	const struct mlx5_ib_profile	*profile;
 
@@ -1440,6 +1440,7 @@ int mlx5_ib_arm_cq(struct ib_cq *ibcq, enum ib_cq_notify_flags flags);
 int mlx5_ib_modify_cq(struct ib_cq *cq, u16 cq_count, u16 cq_period);
 int mlx5_ib_resize_cq(struct ib_cq *ibcq, unsigned int entries,
 		      struct ib_udata *udata);
+struct ib_pd *mlx5r_alloc_kernel_pd(struct mlx5r_gvmi *gvmi);
 struct ib_mr *mlx5_ib_get_dma_mr(struct ib_pd *pd, int acc);
 struct ib_mr *mlx5_ib_reg_user_mr(struct ib_pd *pd, u64 start, u64 length,
 				  u64 virt_addr, int access_flags,
