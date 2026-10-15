@@ -319,6 +319,8 @@ static void mlx5_ldev_free(struct kref *ref)
 	struct net *net;
 	int i;
 
+	cancel_work_sync(&ldev->sd_activate_work);
+
 	if (ldev->nb.notifier_call) {
 		net = read_pnet(&ldev->net);
 		unregister_netdevice_notifier_net(net, &ldev->nb);
@@ -381,6 +383,7 @@ static struct mlx5_lag *mlx5_lag_dev_alloc(struct mlx5_core_dev *dev)
 	xa_init_flags(&ldev->fns, XA_FLAGS_ALLOC);
 	INIT_DELAYED_WORK(&ldev->bond_work, mlx5_do_bond_work);
 	INIT_WORK(&ldev->speed_update_work, mlx5_mpesw_speed_update_work);
+	INIT_WORK(&ldev->sd_activate_work, mlx5_lag_sd_activate_work);
 
 	if (!mlx5_sd_is_supported(dev) && !ldev->virt_lag) {
 		ldev->nb.notifier_call = mlx5_lag_netdev_event;

@@ -963,71 +963,6 @@ struct auxiliary_device *mlx5_sd_get_adev(struct mlx5_core_dev *dev,
 }
 
 #ifdef CONFIG_MLX5_ESWITCH
-/* All SD members must have completed esw_offloads_enable (i.e., reached
- * mlx5_esw_offloads_devcom_init) and become eswitch-peers of the primary.
- * Until then, mlx5_eswitch_is_peer() returns false for the not-yet-paired
- * member and shared_fdb_supported_filter would reject. When all PFs transition
- * in parallel, only the last one to finish satisfies this gate; the earlier
- * ones return 0 silently here.
- */
-static bool mlx5_sd_all_paired(struct mlx5_core_dev *primary)
-{
-	struct mlx5_eswitch *primary_esw = primary->priv.eswitch;
-	struct mlx5_core_dev *pos;
-	int i;
-
-	mlx5_sd_for_each_secondary(i, primary, pos) {
-		if (!mlx5_eswitch_is_peer(primary_esw, pos->priv.eswitch))
-			return false;
-	}
-	return true;
-}
-
-static void mlx5_sd_activate_shared_fdb(struct mlx5_core_dev *primary)
-{
-	struct mlx5_sd *sd = mlx5_get_sd(primary);
-	struct mlx5_lag *ldev;
-	struct lag_fn *fn;
-	int err;
-	int i;
-
-	ldev = mlx5_lag_dev(primary);
-	if (!ldev) {
-		sd_warn(primary, "Shared FDB MUST have ldev\n");
-		return;
-	}
-
-	mutex_lock(&ldev->lock);
-
-	if (ldev->mode_changes_in_progress)
-		goto unlock;
-
-	if (!mlx5_sd_all_paired(primary))
-		goto unlock;
-
-	/* Check if SD FDB is already active for this group */
-	mlx5_lag_for_each(i, 0, ldev, sd->group_id) {
-		fn = mlx5_lag_fn(ldev, i);
-		if (fn->sd_fdb_active)
-			goto unlock;
-		break;
-	}
-
-	if (!mlx5_lag_shared_fdb_supported_filter(ldev, sd->group_id)) {
-		sd_warn(primary, "Shared FDB not supported\n");
-		goto unlock;
-	}
-
-	err = mlx5_lag_shared_fdb_create(ldev, NULL, 0, sd->group_id);
-	if (err)
-		sd_warn(primary, "Failed to create shared FDB: %d\n", err);
-	else
-		sd_info(primary, "Shared FDB created\n");
-
-unlock:
-	mutex_unlock(&ldev->lock);
-}
-
 void mlx5_sd_eswitch_mode_set(struct mlx5_core_dev *dev, u16 mlx5_mode)
 {
 	struct mlx5_core_dev *primary;
@@ -1059,7 +994,7 @@ void mlx5_sd_eswitch_mode_set(struct mlx5_core_dev *dev, u16 mlx5_mode)
 	 * Shared FDB is optional - failure here doesn't fail the transition.
 	 */
 	if (mlx5_mode == MLX5_ESWITCH_OFFLOADS)
-		mlx5_sd_activate_shared_fdb(primary);
+		mlx5_lag_sd_activate(primary);
 
 unlock:
 	mlx5_devcom_comp_unlock(sd->devcom);
