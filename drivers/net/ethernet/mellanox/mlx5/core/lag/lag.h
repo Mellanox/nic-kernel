@@ -86,7 +86,6 @@ struct mlx5_lag {
 	u8			  max_fns;
 	u8			  buckets;
 	bool			  virt_lag;
-	int			  mode_changes_in_progress;
 	u8			  *v2p_map;
 	struct kref               ref;
 	struct xarray             fns;

@@ -1328,18 +1328,12 @@ static void mlx5_lag_assert_locked_transition(struct mlx5_lag *ldev, u32 filter)
 static void mlx5_lag_drop_lock_for_reps(struct mlx5_lag *ldev, u32 filter)
 {
 	mlx5_lag_assert_locked_transition(ldev, filter);
-
-	/* Keep PF membership stable while ldev->lock is dropped. Device add
-	 * and remove paths observe mode_changes_in_progress and retry.
-	 */
-	ldev->mode_changes_in_progress++;
 	mutex_unlock(&ldev->lock);
 }
 
 static void mlx5_lag_retake_lock_after_reps(struct mlx5_lag *ldev)
 {
 	mutex_lock(&ldev->lock);
-	ldev->mode_changes_in_progress--;
 }
 
 void mlx5_lag_rescan_dev_locked(struct mlx5_lag *ldev,
@@ -2080,13 +2074,6 @@ static void mlx5_do_bond_work(struct work_struct *work)
 	}
 
 	mutex_lock(&ldev->lock);
-	if (ldev->mode_changes_in_progress) {
-		mutex_unlock(&ldev->lock);
-		mlx5_devcom_comp_unlock(devcom);
-		mlx5_queue_bond_work(ldev, HZ);
-		return;
-	}
-
 	mlx5_do_bond(ldev);
 	mutex_unlock(&ldev->lock);
 	mlx5_devcom_comp_unlock(devcom);
@@ -2470,11 +2457,6 @@ static int __mlx5_lag_dev_add_mdev(struct mlx5_core_dev *dev)
 	}
 
 	mutex_lock(&ldev->lock);
-	if (ldev->mode_changes_in_progress) {
-		mutex_unlock(&ldev->lock);
-		return -EAGAIN;
-	}
-
 	if (mlx5_virt_lag_is_supported(dev) && __mlx5_lag_is_active(ldev)) {
 		mutex_unlock(&ldev->lock);
 		return -EOPNOTSUPP;
@@ -2536,15 +2518,11 @@ void mlx5_lag_remove_mdev(struct mlx5_core_dev *dev)
 	 * as early as possible.
 	 */
 	mlx5_ldev_remove_debugfs(dev->priv.dbg.lag_debugfs);
-recheck:
+	mlx5_devcom_comp_lock(dev->priv.hca_devcom_comp);
 	mutex_lock(&ldev->lock);
-	if (ldev->mode_changes_in_progress) {
-		mutex_unlock(&ldev->lock);
-		msleep(100);
-		goto recheck;
-	}
 	mlx5_ldev_remove_mdev(ldev, dev);
 	mutex_unlock(&ldev->lock);
+	mlx5_devcom_comp_unlock(dev->priv.hca_devcom_comp);
 	/* Send devcom event to notify peers that a device is being removed */
 	mlx5_devcom_send_event(dev->priv.hca_devcom_comp,
 			       LAG_DEVCOM_UNPAIR, LAG_DEVCOM_UNPAIR, dev);
@@ -2571,18 +2549,13 @@ void mlx5_lag_add_mdev(struct mlx5_core_dev *dev)
 	if (mlx5_lag_register_hca_devcom_comp(dev))
 		return;
 
-recheck:
 	mlx5_devcom_comp_lock(dev->priv.hca_devcom_comp);
 	err = __mlx5_lag_dev_add_mdev(dev);
 	mlx5_devcom_comp_unlock(dev->priv.hca_devcom_comp);
 
-	if (err == -EOPNOTSUPP) {
+	if (err) {
 		mlx5_lag_unregister_hca_devcom_comp(dev);
 		return;
-	}
-	if (err) {
-		msleep(100);
-		goto recheck;
 	}
 	/* Send devcom event to notify peers that a device was added */
 	mlx5_devcom_send_event(dev->priv.hca_devcom_comp,
@@ -2833,7 +2806,6 @@ static void mlx5_lag_disable_change_locked(struct mlx5_core_dev *dev,
 		return;
 
 	mutex_lock(&ldev->lock);
-	ldev->mode_changes_in_progress++;
 	teardown = __mlx5_lag_is_active(ldev);
 	mutex_unlock(&ldev->lock);
 
@@ -2922,11 +2894,6 @@ void mlx5_lag_enable_change(struct mlx5_core_dev *dev,
 	struct mlx5_lag *ldev;
 
 	ldev = mlx5_lag_dev(dev);
-	if (ldev) {
-		mutex_lock(&ldev->lock);
-		ldev->mode_changes_in_progress--;
-		mutex_unlock(&ldev->lock);
-	}
 	if (sd_devcom)
 		comp = mlx5_lag_sd_get_hca_comp(dev);
 	mlx5_devcom_comp_read_unlock(comp);

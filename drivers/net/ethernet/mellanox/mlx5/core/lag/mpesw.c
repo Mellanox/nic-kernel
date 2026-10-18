@@ -258,16 +258,10 @@ static void mlx5_mpesw_work(struct work_struct *work)
 	mlx5_devcom_comp_lock(devcom);
 	mlx5_mpesw_sd_devcoms_lock(ldev);
 	mutex_lock(&ldev->lock);
-	if (ldev->mode_changes_in_progress) {
-		mpesww->result = -EAGAIN;
-		goto unlock;
-	}
-
 	if (mpesww->op == MLX5_MPESW_OP_ENABLE)
 		mpesww->result = mlx5_lag_enable_mpesw(ldev);
 	else if (mpesww->op == MLX5_MPESW_OP_DISABLE)
 		mlx5_lag_disable_mpesw(ldev);
-unlock:
 	mutex_unlock(&ldev->lock);
 	mlx5_mpesw_sd_devcoms_unlock(ldev);
 	mlx5_devcom_comp_unlock(devcom);
@@ -345,16 +339,18 @@ void mlx5_mpesw_speed_update_work(struct work_struct *work)
 {
 	struct mlx5_lag *ldev = container_of(work, struct mlx5_lag,
 					     speed_update_work);
+	struct mlx5_devcom_comp_dev *devcom;
 
+	devcom = mlx5_lag_get_devcom_comp(ldev);
+	if (!devcom)
+		return;
+
+	mlx5_devcom_comp_lock(devcom);
 	mutex_lock(&ldev->lock);
-	if (ldev->mode == MLX5_LAG_MODE_MPESW) {
-		if (ldev->mode_changes_in_progress)
-			queue_work(ldev->wq, &ldev->speed_update_work);
-		else
-			mlx5_lag_set_vports_agg_speed(ldev);
-	}
-
+	if (ldev->mode == MLX5_LAG_MODE_MPESW)
+		mlx5_lag_set_vports_agg_speed(ldev);
 	mutex_unlock(&ldev->lock);
+	mlx5_devcom_comp_unlock(devcom);
 }
 
 int mlx5_lag_mpesw_port_change_event(struct notifier_block *nb,
