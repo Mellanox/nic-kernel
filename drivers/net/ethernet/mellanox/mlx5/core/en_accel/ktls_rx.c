@@ -82,6 +82,17 @@ struct mlx5e_ktls_resync_resp {
 
 void mlx5e_ktls_rx_resync_destroy_resp_list(struct mlx5e_ktls_resync_resp *resp_list)
 {
+	struct mlx5e_ktls_offload_context_rx *priv_rx, *tmp;
+
+	/* NAPI is disabled, drop the entries that it did not handle */
+	spin_lock_bh(&resp_list->lock);
+	list_for_each_entry_safe(priv_rx, tmp, &resp_list->list, list) {
+		spin_lock(&priv_rx->lock);
+		list_del_init(&priv_rx->list);
+		spin_unlock(&priv_rx->lock);
+		mlx5e_ktls_priv_rx_put(priv_rx);
+	}
+	spin_unlock_bh(&resp_list->lock);
 	kvfree(resp_list);
 }
 
@@ -362,7 +373,8 @@ static void resync_init(struct mlx5e_ktls_rx_resync_ctx *resync,
 }
 
 /* Function can be called with the refcount being either elevated or not.
- * It does not affect the refcount.
+ * It elevates the refcount when it adds priv_rx to the resync list, the
+ * reference is released when the entry is removed from the list.
  */
 static void resync_handle_seq_match(struct mlx5e_ktls_offload_context_rx *priv_rx,
 				    struct mlx5e_channel *c)
@@ -403,6 +415,7 @@ static void resync_handle_seq_match(struct mlx5e_ktls_offload_context_rx *priv_r
 	}
 
 	if (list_empty(&priv_rx->list)) {
+		mlx5e_ktls_priv_rx_get(priv_rx);
 		list_add_tail(&priv_rx->list, &ktls_resync->list);
 		trigger_poll = !test_and_set_bit(MLX5E_SQ_STATE_PENDING_TLS_RX_RESYNC, &sq->state);
 	}
@@ -739,13 +752,15 @@ void mlx5e_ktls_del_rx(struct net_device *netdev, struct tls_context *tls_ctx)
 	mlx5_ktls_destroy_key(priv->tls->dek_pool, priv_rx->dek);
 	/* priv_rx should normally be freed here, but if there is an outstanding
 	 * GET_PSV, deallocation will be delayed until the CQE for GET_PSV is
-	 * processed.
+	 * processed. Same if priv_rx is still on a resync list, until the entry
+	 * is removed from it.
 	 */
 	mlx5e_ktls_priv_rx_put(priv_rx);
 }
 
 bool mlx5e_ktls_rx_handle_resync_list(struct mlx5e_icosq *sq, int budget)
 {
+	struct mlx5e_rq_stats *stats = sq->channel->rq.stats;
 	struct mlx5e_ktls_offload_context_rx *priv_rx, *tmp;
 	struct mlx5e_ktls_resync_resp *ktls_resync;
 	struct mlx5_wqe_ctrl_seg *db_cseg;
@@ -777,20 +792,26 @@ bool mlx5e_ktls_rx_handle_resync_list(struct mlx5e_icosq *sq, int budget)
 					   struct mlx5e_ktls_offload_context_rx,
 					   list);
 		spin_lock(&priv_rx->lock);
-		cseg = post_static_params(sq, priv_rx);
-		if (IS_ERR(cseg)) {
-			spin_unlock(&priv_rx->lock);
-			break;
+		/* The TIR and DEK of a deleted context might be destroyed */
+		if (likely(!test_bit(MLX5E_PRIV_RX_FLAG_DELETING,
+				     priv_rx->flags))) {
+			cseg = post_static_params(sq, priv_rx);
+			if (IS_ERR(cseg)) {
+				spin_unlock(&priv_rx->lock);
+				break;
+			}
+			db_cseg = cseg;
+			stats->tls_resync_res_ok++;
+		} else {
+			stats->tls_resync_res_skip++;
 		}
 		list_del_init(&priv_rx->list);
 		spin_unlock(&priv_rx->lock);
-		db_cseg = cseg;
+		mlx5e_ktls_priv_rx_put(priv_rx);
 	}
 	if (db_cseg)
 		mlx5e_notify_hw(&sq->wq, sq->pc, sq->uar_map, db_cseg);
 	spin_unlock(&sq->lock);
-
-	priv_rx->rq_stats->tls_resync_res_ok += j;
 
 	if (!list_empty(&local_list)) {
 		/* This happens only if ICOSQ is full.
@@ -801,7 +822,7 @@ bool mlx5e_ktls_rx_handle_resync_list(struct mlx5e_icosq *sq, int budget)
 		list_splice(&local_list, &ktls_resync->list);
 		set_bit(MLX5E_SQ_STATE_PENDING_TLS_RX_RESYNC, &sq->state);
 		spin_unlock(&ktls_resync->lock);
-		priv_rx->rq_stats->tls_resync_res_retry++;
+		stats->tls_resync_res_retry++;
 	}
 
 	return i == budget;
