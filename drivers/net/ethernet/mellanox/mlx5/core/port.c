@@ -191,7 +191,8 @@ void mlx5_toggle_port_link(struct mlx5_core_dev *dev)
 {
 	enum mlx5_port_status ps;
 
-	mlx5_query_port_admin_status(dev, &ps);
+	if (mlx5_query_port_admin_status(dev, &ps))
+		return;
 	mlx5_set_port_admin_status(dev, MLX5_PORT_DOWN);
 	if (ps == MLX5_PORT_UP)
 		mlx5_set_port_admin_status(dev, MLX5_PORT_UP);
