@@ -1936,7 +1936,6 @@ err_esw_init:
  */
 int mlx5_eswitch_enable(struct mlx5_eswitch *esw, int num_vfs)
 {
-	struct mlx5_devcom_comp_dev *sd_devcom = NULL;
 	bool toggle_lag;
 	int ret = 0;
 
@@ -1948,7 +1947,7 @@ int mlx5_eswitch_enable(struct mlx5_eswitch *esw, int num_vfs)
 	toggle_lag = !mlx5_esw_is_fdb_created(esw);
 
 	if (toggle_lag)
-		sd_devcom = mlx5_lag_disable_change(esw->dev);
+		mlx5_lag_disable_change(esw->dev);
 
 	mlx5_eswitch_invalidate_wq(esw);
 	mlx5_esw_reps_block(esw);
@@ -1978,7 +1977,7 @@ int mlx5_eswitch_enable(struct mlx5_eswitch *esw, int num_vfs)
 	mlx5_esw_reps_unblock(esw);
 
 	if (toggle_lag)
-		mlx5_lag_enable_change(esw->dev, sd_devcom);
+		mlx5_lag_enable_change(esw->dev);
 
 	return ret;
 }
@@ -2066,20 +2065,18 @@ void mlx5_eswitch_disable_locked(struct mlx5_eswitch *esw)
 
 void mlx5_eswitch_disable(struct mlx5_eswitch *esw)
 {
-	struct mlx5_devcom_comp_dev *sd_devcom;
-
 	if (!mlx5_esw_allowed(esw))
 		return;
 
 	devl_assert_locked(priv_to_devlink(esw->dev));
-	sd_devcom = mlx5_lag_disable_change(esw->dev);
+	mlx5_lag_disable_change(esw->dev);
 
 	mlx5_esw_reps_block(esw);
 	mlx5_eswitch_disable_locked(esw);
 	mlx5_esw_reps_unblock(esw);
 
 	esw->mode = MLX5_ESWITCH_LEGACY;
-	mlx5_lag_enable_change(esw->dev, sd_devcom);
+	mlx5_lag_enable_change(esw->dev);
 	mlx5_sd_eswitch_mode_set(esw->dev, MLX5_ESWITCH_LEGACY);
 }
 
