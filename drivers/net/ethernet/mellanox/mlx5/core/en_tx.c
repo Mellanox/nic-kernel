@@ -242,15 +242,15 @@ struct mlx5e_tx_wqe_attr {
 	u8 num_wqebbs;
 };
 
-static u8
-mlx5e_tx_wqe_inline_mode(struct mlx5e_txqsq *sq, struct sk_buff *skb,
+static u16
+mlx5e_tx_wqe_inline_size(struct mlx5e_txqsq *sq, struct sk_buff *skb,
 			 struct mlx5e_accel_tx_state *accel)
 {
 	u8 mode;
 
 #ifdef CONFIG_MLX5_EN_TLS
 	if (accel->tls.tls_tisn)
-		return MLX5_INLINE_MODE_TCP_UDP;
+		return min_t(u16, skb_tcp_all_headers(skb), skb_headlen(skb));
 #endif
 
 	mode = sq->min_inline_mode;
@@ -258,7 +258,7 @@ mlx5e_tx_wqe_inline_mode(struct mlx5e_txqsq *sq, struct sk_buff *skb,
 	if (skb_vlan_tag_present(skb))
 		mode = max_t(u8, MLX5_INLINE_MODE_L2, mode);
 
-	return mode;
+	return mlx5e_calc_min_inline(mode, skb);
 }
 
 static void mlx5e_sq_xmit_prepare(struct mlx5e_txqsq *sq, struct sk_buff *skb,
@@ -280,8 +280,7 @@ static void mlx5e_sq_xmit_prepare(struct mlx5e_txqsq *sq, struct sk_buff *skb,
 
 		stats->packets += skb_shinfo(skb)->gso_segs;
 	} else {
-		u8 mode = mlx5e_tx_wqe_inline_mode(sq, skb, accel);
-		u16 ihs = mlx5e_calc_min_inline(mode, skb);
+		u16 ihs = mlx5e_tx_wqe_inline_size(sq, skb, accel);
 
 		*attr = (struct mlx5e_tx_attr) {
 			.opcode    = MLX5_OPCODE_SEND,
