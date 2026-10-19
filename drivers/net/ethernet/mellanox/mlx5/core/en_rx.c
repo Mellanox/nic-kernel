@@ -73,8 +73,6 @@ mlx5e_skb_from_cqe_mpwrq_nonlinear(struct mlx5e_rq *rq, struct mlx5e_mpw_info *w
 static void mlx5e_handle_rx_cqe(struct mlx5e_rq *rq, struct mlx5_cqe64 *cqe);
 static void mlx5e_handle_rx_cqe_mpwrq(struct mlx5e_rq *rq, struct mlx5_cqe64 *cqe);
 static void mlx5e_handle_rx_cqe_mpwrq_shampo(struct mlx5e_rq *rq, struct mlx5_cqe64 *cqe);
-static void
-mlx5e_shampo_flush_skb(struct mlx5e_rq *rq, struct mlx5_cqe64 *cqe, bool match);
 
 const struct mlx5e_rx_handlers mlx5e_rx_handlers_nic = {
 	.handle_rx_cqe       = mlx5e_handle_rx_cqe,
@@ -1525,13 +1523,17 @@ static bool mlx5e_shampo_complete_rx_cqe(struct mlx5e_rq *rq,
 	if (NAPI_GRO_CB(skb)->count != 1)
 		return false;
 
-	if (mlx5e_build_rx_skb(cqe, cqe_bcnt, rq, skb))
+	return mlx5e_build_rx_skb(cqe, cqe_bcnt, rq, skb);
+}
+
+static bool mlx5e_shampo_dissect_session(struct mlx5e_rq *rq,
+					 struct sk_buff *skb)
+{
+	if (NAPI_GRO_CB(skb)->count > 1)
 		return true;
 
 	skb_reset_network_header(skb);
-	if (!skb_flow_dissect_flow_keys(skb, &rq->hw_gro_data->fk, 0))
-		mlx5e_shampo_flush_skb(rq, cqe, false);
-	return false;
+	return skb_flow_dissect_flow_keys(skb, &rq->hw_gro_data->fk, 0);
 }
 
 static inline bool mlx5e_complete_rx_cqe(struct mlx5e_rq *rq,
@@ -2345,7 +2347,8 @@ static void mlx5e_handle_rx_cqe_mpwrq_shampo(struct mlx5e_rq *rq, struct mlx5_cq
 	if (*skb &&
 	    !(match &&
 	      mlx5e_hw_gro_skb_has_enough_space(*skb, data_bcnt, page_size) &&
-	      mlx5e_accel_shampo_can_merge(*skb, cqe))) {
+	      mlx5e_accel_shampo_can_merge(*skb, cqe) &&
+	      mlx5e_shampo_dissect_session(rq, *skb))) {
 		match = false;
 		mlx5e_shampo_flush_skb(rq, cqe, match);
 	}
