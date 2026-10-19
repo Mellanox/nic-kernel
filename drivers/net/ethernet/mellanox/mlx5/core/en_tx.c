@@ -720,9 +720,14 @@ netdev_tx_t mlx5e_xmit(struct sk_buff *skb, struct net_device *dev)
 }
 
 static void mlx5e_tx_wi_dma_unmap(struct mlx5e_txqsq *sq, struct mlx5e_tx_wqe_info *wi,
-				  u32 *dma_fifo_cc)
+				  u32 *dma_fifo_cc, bool need_unmap)
 {
 	int i;
+
+	if (!need_unmap) {
+		*dma_fifo_cc += wi->num_dma;
+		return;
+	}
 
 	for (i = 0; i < wi->num_dma; i++) {
 		struct mlx5e_sq_dma *dma = mlx5e_dma_get(sq, (*dma_fifo_cc)++);
@@ -817,6 +822,7 @@ bool mlx5e_poll_tx_cq(struct mlx5e_cq *cq, int napi_budget)
 	i = 0;
 	do {
 		struct mlx5e_tx_wqe_info *wi;
+		bool need_unmap;
 		u16 wqe_counter;
 		bool last_wqe;
 		u16 ci;
@@ -824,6 +830,8 @@ bool mlx5e_poll_tx_cq(struct mlx5e_cq *cq, int napi_budget)
 		mlx5_cqwq_pop(&cq->wq);
 
 		wqe_counter = be16_to_cpu(cqe->wqe_counter);
+		/* Check per CQE: a later mapping may bounce through SWIOTLB */
+		need_unmap = dma_need_unmap(sq->pdev);
 
 		do {
 			last_wqe = (sqcc == wqe_counter);
@@ -834,7 +842,8 @@ bool mlx5e_poll_tx_cq(struct mlx5e_cq *cq, int napi_budget)
 			sqcc += wi->num_wqebbs;
 
 			if (likely(wi->skb)) {
-				mlx5e_tx_wi_dma_unmap(sq, wi, &dma_fifo_cc);
+				mlx5e_tx_wi_dma_unmap(sq, wi, &dma_fifo_cc,
+						      need_unmap);
 				mlx5e_consume_skb(sq, wi->skb, cqe, napi_budget);
 
 				npkts++;
@@ -847,7 +856,8 @@ bool mlx5e_poll_tx_cq(struct mlx5e_cq *cq, int napi_budget)
 				continue;
 
 			if (wi->num_fifo_pkts) {
-				mlx5e_tx_wi_dma_unmap(sq, wi, &dma_fifo_cc);
+				mlx5e_tx_wi_dma_unmap(sq, wi, &dma_fifo_cc,
+						      need_unmap);
 				mlx5e_tx_wi_consume_fifo_skbs(sq, wi, cqe,
 							      napi_budget,
 							      &skb_fifo_cc);
@@ -916,7 +926,7 @@ void mlx5e_free_txqsq_descs(struct mlx5e_txqsq *sq)
 		sqcc += wi->num_wqebbs;
 
 		if (likely(wi->skb)) {
-			mlx5e_tx_wi_dma_unmap(sq, wi, &dma_fifo_cc);
+			mlx5e_tx_wi_dma_unmap(sq, wi, &dma_fifo_cc, true);
 			dev_kfree_skb_any(wi->skb);
 
 			npkts++;
@@ -928,7 +938,7 @@ void mlx5e_free_txqsq_descs(struct mlx5e_txqsq *sq)
 			continue;
 
 		if (wi->num_fifo_pkts) {
-			mlx5e_tx_wi_dma_unmap(sq, wi, &dma_fifo_cc);
+			mlx5e_tx_wi_dma_unmap(sq, wi, &dma_fifo_cc, true);
 			mlx5e_tx_wi_kfree_fifo_skbs(sq, wi);
 
 			npkts += wi->num_fifo_pkts;
