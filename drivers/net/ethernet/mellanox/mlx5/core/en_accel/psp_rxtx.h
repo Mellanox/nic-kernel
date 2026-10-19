@@ -29,6 +29,9 @@ static inline bool mlx5e_psp_is_offload(struct sk_buff *skb, struct net_device *
 {
 	bool ret;
 
+	if (!skb_is_decrypted(skb))
+		return false;
+
 	rcu_read_lock();
 	ret = !!psp_skb_get_assoc_rcu(skb);
 	rcu_read_unlock();
