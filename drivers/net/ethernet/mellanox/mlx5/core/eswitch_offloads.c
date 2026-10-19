@@ -4612,7 +4612,6 @@ void mlx5_eswitch_safe_aux_devs_remove(struct mlx5_core_dev *dev)
 int mlx5_devlink_eswitch_mode_set(struct devlink *devlink, u16 mode,
 				  struct netlink_ext_ack *extack)
 {
-	struct mlx5_devcom_comp_dev *sd_devcom;
 	u16 cur_mlx5_mode, mlx5_mode = 0;
 	struct mlx5_eswitch *esw;
 	int err = 0;
@@ -4633,7 +4632,7 @@ int mlx5_devlink_eswitch_mode_set(struct devlink *devlink, u16 mode,
 	if (mlx5_devlink_switchdev_active_mode_change(esw, mode))
 		return 0;
 
-	sd_devcom = mlx5_lag_disable_change(esw->dev);
+	mlx5_lag_disable_change(esw->dev);
 	err = mlx5_esw_try_lock(esw);
 	if (err < 0) {
 		NL_SET_ERR_MSG_MOD(extack, "Can't change mode, E-Switch is busy");
@@ -4701,7 +4700,7 @@ skip:
 unlock:
 	mlx5_esw_unlock(esw);
 enable_lag:
-	mlx5_lag_enable_change(esw->dev, sd_devcom);
+	mlx5_lag_enable_change(esw->dev);
 	/* Shared FDB activation is creating LAG which is changing reps. */
 	if (!err)
 		mlx5_sd_eswitch_mode_set(esw->dev, mlx5_mode);

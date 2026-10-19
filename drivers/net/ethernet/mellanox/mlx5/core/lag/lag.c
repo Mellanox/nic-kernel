@@ -2850,7 +2850,7 @@ out:
 	mlx5_devcom_comp_downgrade(sd_devcom);
 }
 
-struct mlx5_devcom_comp_dev *mlx5_lag_disable_change(struct mlx5_core_dev *dev)
+void mlx5_lag_disable_change(struct mlx5_core_dev *dev)
 {
 	struct mlx5_devcom_comp_dev *sd_devcom = mlx5_sd_get_devcom(dev);
 	struct mlx5_devcom_comp_dev *own = dev->priv.hca_devcom_comp;
@@ -2862,7 +2862,7 @@ struct mlx5_devcom_comp_dev *mlx5_lag_disable_change(struct mlx5_core_dev *dev)
 		mlx5_devcom_comp_read_lock(sd_devcom);
 		comp = mlx5_devcom_comp_dev_get(mlx5_lag_sd_get_hca_comp(dev));
 		if (!comp)
-			return sd_devcom;
+			return;
 		mlx5_devcom_comp_read_unlock(sd_devcom);
 	}
 
@@ -2873,7 +2873,7 @@ struct mlx5_devcom_comp_dev *mlx5_lag_disable_change(struct mlx5_core_dev *dev)
 		mlx5_lag_disable_change_sd(dev, sd_devcom);
 
 	if (comp == own)
-		return sd_devcom;
+		return;
 
 	/* The primary may reload in the gap, so its handle may differ from
 	 * comp. Our reference keeps comp's component alive, and a reloaded
@@ -2886,19 +2886,15 @@ struct mlx5_devcom_comp_dev *mlx5_lag_disable_change(struct mlx5_core_dev *dev)
 	if (!mlx5_lag_sd_get_hca_comp(dev))
 		mlx5_devcom_comp_read_unlock(comp);
 	mlx5_devcom_comp_dev_put(comp);
-	return sd_devcom;
 }
 
-void mlx5_lag_enable_change(struct mlx5_core_dev *dev,
-			    struct mlx5_devcom_comp_dev *sd_devcom)
+void mlx5_lag_enable_change(struct mlx5_core_dev *dev)
 {
-	struct mlx5_devcom_comp_dev *comp = dev->priv.hca_devcom_comp;
+	struct mlx5_devcom_comp_dev *sd_devcom = mlx5_sd_get_devcom(dev);
 	struct mlx5_lag *ldev;
 
 	ldev = mlx5_lag_dev(dev);
-	if (sd_devcom)
-		comp = mlx5_lag_sd_get_hca_comp(dev);
-	mlx5_devcom_comp_read_unlock(comp);
+	mlx5_devcom_comp_read_unlock(mlx5_lag_sd_get_hca_comp(dev));
 	if (ldev)
 		mlx5_queue_bond_work(ldev, 0);
 	mlx5_devcom_comp_read_unlock(sd_devcom);
