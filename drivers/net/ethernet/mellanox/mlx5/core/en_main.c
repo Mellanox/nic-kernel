@@ -1697,8 +1697,6 @@ int mlx5e_alloc_txqsq_db(struct mlx5e_txqsq *sq, int numa)
 
 	sq->dma_fifo_mask = df_sz - 1;
 
-	sq->db.skb_fifo.pc   = &sq->skb_fifo_pc;
-	sq->db.skb_fifo.cc   = &sq->skb_fifo_cc;
 	sq->db.skb_fifo.mask = df_sz - 1;
 
 	return 0;
