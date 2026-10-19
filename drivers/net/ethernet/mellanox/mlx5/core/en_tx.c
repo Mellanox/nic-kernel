@@ -592,7 +592,7 @@ mlx5e_sq_xmit_mpwqe(struct mlx5e_txqsq *sq, struct sk_buff *skb,
 	sq->stats->xmit_more += xmit_more;
 
 	mlx5e_dma_push_single(sq, txd.dma_addr, txd.len);
-	mlx5e_skb_fifo_push(&sq->db.skb_fifo, skb);
+	mlx5e_skb_fifo_push(&sq->db.skb_fifo, &sq->skb_fifo_pc, skb);
 	mlx5e_tx_mpwqe_add_dseg(sq, &txd);
 	mlx5e_tx_skb_update_ts_flags(skb);
 
@@ -738,12 +738,17 @@ static void mlx5e_consume_skb(struct mlx5e_txqsq *sq, struct sk_buff *skb,
 }
 
 static void mlx5e_tx_wi_consume_fifo_skbs(struct mlx5e_txqsq *sq, struct mlx5e_tx_wqe_info *wi,
-					  struct mlx5_cqe64 *cqe, int napi_budget)
+					  struct mlx5_cqe64 *cqe,
+					  int napi_budget, u16 *skb_fifo_cc)
 {
 	int i;
 
+	DEBUG_NET_WARN_ON_ONCE((u16)(READ_ONCE(sq->skb_fifo_pc) -
+				     *skb_fifo_cc) < wi->num_fifo_pkts);
+
 	for (i = 0; i < wi->num_fifo_pkts; i++) {
-		struct sk_buff *skb = mlx5e_skb_fifo_pop(&sq->db.skb_fifo);
+		struct sk_buff *skb = mlx5e_skb_fifo_pop(&sq->db.skb_fifo,
+							 skb_fifo_cc);
 
 		mlx5e_consume_skb(sq, skb, cqe, napi_budget);
 	}
@@ -766,6 +771,7 @@ bool mlx5e_poll_tx_cq(struct mlx5e_cq *cq, int napi_budget)
 	struct mlx5e_txqsq *sq;
 	struct mlx5_cqe64 *cqe;
 	u32 dma_fifo_cc;
+	u16 skb_fifo_cc;
 	u32 nbytes;
 	u16 npkts;
 	u16 sqcc;
@@ -792,6 +798,7 @@ bool mlx5e_poll_tx_cq(struct mlx5e_cq *cq, int napi_budget)
 
 	/* avoid dirtying sq cache line every cqe */
 	dma_fifo_cc = sq->dma_fifo_cc;
+	skb_fifo_cc = sq->skb_fifo_cc;
 
 	i = 0;
 	do {
@@ -827,7 +834,9 @@ bool mlx5e_poll_tx_cq(struct mlx5e_cq *cq, int napi_budget)
 
 			if (wi->num_fifo_pkts) {
 				mlx5e_tx_wi_dma_unmap(sq, wi, &dma_fifo_cc);
-				mlx5e_tx_wi_consume_fifo_skbs(sq, wi, cqe, napi_budget);
+				mlx5e_tx_wi_consume_fifo_skbs(sq, wi, cqe,
+							      napi_budget,
+							      &skb_fifo_cc);
 
 				npkts += wi->num_fifo_pkts;
 				nbytes += wi->num_bytes;
@@ -855,6 +864,7 @@ bool mlx5e_poll_tx_cq(struct mlx5e_cq *cq, int napi_budget)
 	dma_wmb();
 
 	sq->dma_fifo_cc = dma_fifo_cc;
+	sq->skb_fifo_cc = skb_fifo_cc;
 	sq->cc = sqcc;
 
 	netdev_tx_completed_queue(sq->txq, npkts, nbytes);
@@ -868,8 +878,12 @@ static void mlx5e_tx_wi_kfree_fifo_skbs(struct mlx5e_txqsq *sq, struct mlx5e_tx_
 {
 	int i;
 
+	DEBUG_NET_WARN_ON_ONCE((u16)(sq->skb_fifo_pc - sq->skb_fifo_cc) <
+			       wi->num_fifo_pkts);
+
 	for (i = 0; i < wi->num_fifo_pkts; i++)
-		dev_kfree_skb_any(mlx5e_skb_fifo_pop(&sq->db.skb_fifo));
+		dev_kfree_skb_any(mlx5e_skb_fifo_pop(&sq->db.skb_fifo,
+						     &sq->skb_fifo_cc));
 }
 
 void mlx5e_free_txqsq_descs(struct mlx5e_txqsq *sq)
