@@ -21,6 +21,7 @@ struct mlx5_sd {
 	bool primary;
 	bool fw_silents_secondaries;
 	bool eth_bound;
+	bool leaving;
 	struct auxiliary_device *eth_adev;
 	union {
 		struct { /* primary */
@@ -318,78 +319,27 @@ static int sd_lag_state_show(struct seq_file *file, void *priv)
 
 DEFINE_SHOW_ATTRIBUTE(sd_lag_state);
 
-/* SD LAG integration is optional. If LAG isn't available on this device
- * (e.g. lag caps are off), or registering secondaries fails, just warn
- * and continue - SD can operate without the LAG-side bookkeeping.
- */
-static void sd_lag_init(struct mlx5_core_dev *dev)
+bool mlx5_sd_group_is_up(struct mlx5_core_dev *primary)
 {
-	struct mlx5_core_dev *primary = mlx5_sd_get_primary(dev);
-	struct mlx5_sd *sd = mlx5_get_sd(primary);
-	struct mlx5_core_dev *pos, *to;
-	struct mlx5_lag *ldev;
-	struct lag_fn *fn;
-	int err;
+	struct mlx5_core_dev *pos;
 	int i;
 
-	ldev = mlx5_lag_dev(primary);
-	if (!ldev) {
-		sd_warn(primary, "%s: no ldev (LAG caps off?), skipping\n",
-			__func__);
-		return;
-	}
-
-	mutex_lock(&ldev->lock);
-	fn = mlx5_lag_fn_by_dev(ldev, primary);
-	if (!fn) {
-		sd_warn(primary, "%s: primary not registered in ldev, skipping\n",
-			__func__);
-		goto out;
-	}
-
-	fn->group_id = sd->group_id;
-
-	mlx5_sd_for_each_secondary(i, primary, pos) {
-		err = mlx5_ldev_add_mdev(ldev, pos, sd->group_id);
-		if (err) {
-			sd_warn(primary, "%s: failed to add secondary %s to ldev: %d\n",
-				__func__, dev_name(pos->device), err);
-			goto err;
-		}
-	}
-
-out:
-	mutex_unlock(&ldev->lock);
-	return;
-
-err:
-	to = pos;
-	mlx5_sd_for_each_secondary_to(i, primary, to, pos)
-		mlx5_ldev_remove_mdev(ldev, pos);
-	fn->group_id = 0;
-	mutex_unlock(&ldev->lock);
+	if (mlx5_get_sd(primary)->state != MLX5_SD_STATE_UP)
+		return false;
+	mlx5_sd_for_each_dev(i, primary, pos)
+		if (mlx5_get_sd(pos)->leaving)
+			return false;
+	return true;
 }
 
 static void sd_lag_cleanup(struct mlx5_core_dev *dev)
 {
-	struct mlx5_core_dev *primary = mlx5_sd_get_primary(dev);
-	struct mlx5_core_dev *pos;
-	struct mlx5_lag *ldev;
-	struct lag_fn *fn;
-	int i;
+	struct mlx5_sd *sd = mlx5_get_sd(dev);
 
-	ldev = mlx5_lag_dev(primary);
-	if (!ldev)
-		return;
-
-	mutex_lock(&ldev->lock);
-	mlx5_sd_for_each_secondary(i, primary, pos)
-		mlx5_ldev_remove_mdev(ldev, pos);
-
-	fn = mlx5_lag_fn_by_dev(ldev, primary);
-	if (fn)
-		fn->group_id = 0;
-	mutex_unlock(&ldev->lock);
+	mlx5_devcom_comp_lock(sd->devcom);
+	sd->leaving = true;
+	mlx5_devcom_comp_unlock(sd->devcom);
+	mlx5_lag_sd_leave(dev);
 }
 
 enum {
@@ -516,9 +466,9 @@ static int mlx5_sd_devcom_event(int event, void *my_data, void *event_data)
 
 static int sd_register(struct mlx5_core_dev *dev)
 {
+	struct mlx5_devcom_comp_dev *devcom, *pos;
 	struct mlx5_devcom_match_attr attr = {};
-	struct mlx5_devcom_comp_dev *devcom;
-	struct mlx5_core_dev *primary;
+	struct mlx5_core_dev *primary, *peer;
 	struct mlx5_sd *primary_sd;
 	struct mlx5_sd *sd;
 	int err;
@@ -540,6 +490,10 @@ static int sd_register(struct mlx5_core_dev *dev)
 	if (mlx5_devcom_comp_get_size(devcom) != sd->group_size ||
 	    mlx5_devcom_comp_is_ready(devcom))
 		goto out;
+
+	mlx5_devcom_for_each_peer_entry(devcom, peer, pos)
+		if (mlx5_get_sd(peer)->leaving)
+			goto out;
 
 	/* If silent mode query is supported, ask each device whether it is
 	 * silent and propagate the result to the whole group. In each group
@@ -814,8 +768,6 @@ int mlx5_sd_init(struct mlx5_core_dev *dev)
 			goto err_unset_secondaries;
 	}
 
-	sd_lag_init(primary);
-
 	primary_sd->dfs =
 		debugfs_create_dir("multi-pf",
 				   mlx5_debugfs_get_dev_root(primary));
@@ -841,6 +793,7 @@ int mlx5_sd_init(struct mlx5_core_dev *dev)
 	primary_sd->state = MLX5_SD_STATE_UP;
 out:
 	mlx5_devcom_comp_unlock(sd->devcom);
+	mlx5_lag_sd_join(dev, sd->group_id);
 	return 0;
 
 err_unset_secondaries:
@@ -875,6 +828,8 @@ void mlx5_sd_cleanup(struct mlx5_core_dev *dev)
 	if (!sd)
 		return;
 
+	sd_lag_cleanup(dev);
+
 	mlx5_devcom_comp_lock(sd->devcom);
 	if (!mlx5_devcom_comp_is_ready(sd->devcom))
 		goto out_unlock;
@@ -889,7 +844,6 @@ void mlx5_sd_cleanup(struct mlx5_core_dev *dev)
 
 	debugfs_remove_recursive(primary_sd->dfs);
 	primary_sd->dfs = NULL;
-	sd_lag_cleanup(primary);
 	mlx5_sd_for_each_secondary(i, primary, pos)
 		sd_cmd_unset_secondary(pos);
 	sd_cmd_unset_primary(primary);

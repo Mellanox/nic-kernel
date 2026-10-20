@@ -29,6 +29,7 @@ void mlx5_sd_put_adev(struct auxiliary_device *actual_adev,
 		      struct auxiliary_device *adev);
 void mlx5_sd_eth_bind(struct mlx5_core_dev *dev, struct auxiliary_device *adev);
 void mlx5_sd_eth_unbind(struct mlx5_core_dev *dev);
+bool mlx5_sd_group_is_up(struct mlx5_core_dev *primary);
 
 int mlx5_sd_query_caps(struct mlx5_core_dev *dev);
 bool mlx5_sd_is_supported(struct mlx5_core_dev *dev);
