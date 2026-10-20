@@ -770,6 +770,7 @@ struct mlx5e_rq {
 
 enum mlx5e_channel_state {
 	MLX5E_CHANNEL_STATE_XSK,
+	MLX5E_CHANNEL_STATE_ACTIVE,
 	MLX5E_CHANNEL_NUM_STATES
 };
 
