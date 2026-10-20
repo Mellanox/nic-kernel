@@ -268,6 +268,8 @@ void mlx5_lag_set_vports_agg_speed(struct mlx5_lag *ldev);
 void mlx5_lag_reset_vports_speed(struct mlx5_lag *ldev);
 struct mlx5_devcom_comp_dev *
 mlx5_lag_sd_get_hca_comp(struct mlx5_core_dev *dev);
+void mlx5_lag_sd_join(struct mlx5_core_dev *dev, u32 group_id);
+void mlx5_lag_sd_leave(struct mlx5_core_dev *dev);
 #else
 static inline void mlx5_lag_set_vports_agg_speed(struct mlx5_lag *ldev) {}
 static inline void mlx5_lag_reset_vports_speed(struct mlx5_lag *ldev) {}
@@ -276,6 +278,10 @@ mlx5_lag_sd_get_hca_comp(struct mlx5_core_dev *dev)
 {
 	return dev->priv.hca_devcom_comp;
 }
+
+static inline void mlx5_lag_sd_join(struct mlx5_core_dev *dev,
+				    u32 group_id) {}
+static inline void mlx5_lag_sd_leave(struct mlx5_core_dev *dev) {}
 #endif
 
 static inline bool mlx5_virt_lag_nonmember(struct mlx5_core_dev *dev)

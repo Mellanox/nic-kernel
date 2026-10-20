@@ -9,6 +9,11 @@
 #define MLX5_SD_MIN_GROUP_SZ 2
 #define MLX5_SD_MAX_GROUP_SZ 2
 
+#define sd_info(__dev, format, ...) \
+	dev_info((__dev)->device, "Socket-Direct: " format, ##__VA_ARGS__)
+#define sd_warn(__dev, format, ...) \
+	dev_warn((__dev)->device, "Socket-Direct: " format, ##__VA_ARGS__)
+
 struct mlx5_sd;
 
 struct mlx5_core_dev *mlx5_sd_get_primary(struct mlx5_core_dev *dev);
@@ -24,6 +29,7 @@ void mlx5_sd_put_adev(struct auxiliary_device *actual_adev,
 		      struct auxiliary_device *adev);
 void mlx5_sd_eth_bind(struct mlx5_core_dev *dev, struct auxiliary_device *adev);
 void mlx5_sd_eth_unbind(struct mlx5_core_dev *dev);
+bool mlx5_sd_group_is_up(struct mlx5_core_dev *primary);
 
 bool mlx5_sd_is_supported(struct mlx5_core_dev *dev);
 int mlx5_sd_init(struct mlx5_core_dev *dev);
