@@ -294,24 +294,12 @@ static void sd_cleanup(struct mlx5_core_dev *dev)
 static int sd_lag_state_show(struct seq_file *file, void *priv)
 {
 	struct mlx5_core_dev *dev = file->private;
-	struct mlx5_lag *ldev;
-	struct lag_fn *fn;
-	bool active = false;
-	int i;
+	bool active;
+	int err;
 
-	ldev = mlx5_lag_dev(dev);
-	if (!ldev)
-		return -EINVAL;
-
-	mutex_lock(&ldev->lock);
-	mlx5_ldev_for_each(i, 0, ldev) {
-		fn = mlx5_lag_fn(ldev, i);
-		if (fn->dev == dev) {
-			active = fn->sd_fdb_active;
-			break;
-		}
-	}
-	mutex_unlock(&ldev->lock);
+	err = mlx5_lag_sd_fdb_active_get(dev, &active);
+	if (err)
+		return err;
 
 	seq_printf(file, "%s\n", active ? "active" : "disabled");
 	return 0;
