@@ -272,6 +272,7 @@ void mlx5_lag_sd_activate(struct mlx5_core_dev *primary);
 void mlx5_lag_sd_activate_work(struct work_struct *work);
 void mlx5_lag_sd_join(struct mlx5_core_dev *dev, u32 group_id);
 void mlx5_lag_sd_leave(struct mlx5_core_dev *dev);
+int mlx5_lag_sd_fdb_active_get(struct mlx5_core_dev *dev, bool *active);
 #else
 static inline void mlx5_lag_set_vports_agg_speed(struct mlx5_lag *ldev) {}
 static inline void mlx5_lag_reset_vports_speed(struct mlx5_lag *ldev) {}
@@ -286,6 +287,12 @@ static inline void mlx5_lag_sd_activate_work(struct work_struct *work) {}
 static inline void mlx5_lag_sd_join(struct mlx5_core_dev *dev,
 				    u32 group_id) {}
 static inline void mlx5_lag_sd_leave(struct mlx5_core_dev *dev) {}
+static inline int mlx5_lag_sd_fdb_active_get(struct mlx5_core_dev *dev,
+					     bool *active)
+{
+	*active = false;
+	return mlx5_lag_dev(dev) ? 0 : -EINVAL;
+}
 #endif
 
 static inline bool mlx5_virt_lag_nonmember(struct mlx5_core_dev *dev)

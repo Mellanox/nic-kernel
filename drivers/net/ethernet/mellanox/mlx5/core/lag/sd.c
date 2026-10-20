@@ -151,6 +151,29 @@ unlock:
 	mlx5_devcom_comp_unlock(devcom);
 }
 
+int mlx5_lag_sd_fdb_active_get(struct mlx5_core_dev *dev, bool *active)
+{
+	struct mlx5_lag *ldev;
+	struct lag_fn *fn;
+	int i;
+
+	*active = false;
+	ldev = mlx5_lag_dev(dev);
+	if (!ldev)
+		return -EINVAL;
+
+	mutex_lock(&ldev->lock);
+	mlx5_ldev_for_each(i, 0, ldev) {
+		fn = mlx5_lag_fn(ldev, i);
+		if (fn->dev == dev) {
+			*active = fn->sd_fdb_active;
+			break;
+		}
+	}
+	mutex_unlock(&ldev->lock);
+	return 0;
+}
+
 void mlx5_lag_sd_activate(struct mlx5_core_dev *primary)
 {
 	struct mlx5_lag *ldev = mlx5_lag_dev(primary);
