@@ -2933,6 +2933,7 @@ static void mlx5e_activate_channel(struct mlx5e_channel *c)
 	else
 		mlx5e_activate_rq(&c->rq);
 
+	set_bit(MLX5E_CHANNEL_STATE_ACTIVE, c->state);
 	netif_queue_set_napi(c->netdev, c->ix, NETDEV_QUEUE_TYPE_RX, &c->napi);
 }
 
@@ -2941,6 +2942,7 @@ static void mlx5e_deactivate_channel(struct mlx5e_channel *c)
 	int tc;
 
 	netif_queue_set_napi(c->netdev, c->ix, NETDEV_QUEUE_TYPE_RX, NULL);
+	clear_bit(MLX5E_CHANNEL_STATE_ACTIVE, c->state);
 
 	if (test_bit(MLX5E_CHANNEL_STATE_XSK, c->state))
 		mlx5e_deactivate_xsk(c);
