@@ -809,7 +809,6 @@ struct mlx5_ib_resources {
 	struct ib_srq	*s0;
 	struct ib_srq	*s1;
 	struct mutex srq_lock;
-	struct mlx5_ib_port_resources ports[2];
 };
 
 #define MAX_OPFC_RULES 2
@@ -1119,6 +1118,8 @@ struct mlx5r_gvmi {
 	struct mlx5_sq_bfreg	fp_bfreg;
 	struct mlx5_ib_pf_eq	odp_pf_eq;
 	struct xarray		odp_mkeys;
+	struct mlx5_special_mkeys	mkeys;
+	struct mlx5_ib_resources	devr;
 };
 
 struct mlx5_ib_dev {
@@ -1151,7 +1152,7 @@ struct mlx5_ib_dev {
 	u8				fill_delay;
 	/* sync used page count stats
 	 */
-	struct mlx5_ib_resources	devr;
+	struct mlx5_ib_port_resources	port_res[2];
 
 	atomic_t			mkey_var;
 	/* Prevents soft lock on massive reg MRs */
@@ -1187,7 +1188,6 @@ struct mlx5_ib_dev {
 	struct mlx5_port_caps port_caps[MLX5_MAX_PORTS];
 	u16 pkey_table_len;
 	u8 lag_ports;
-	struct mlx5_special_mkeys mkeys;
 
 #ifdef CONFIG_MLX5_MACSEC
 	struct mlx5_macsec macsec;
@@ -1318,11 +1318,22 @@ static inline struct mlx5_core_dev *__mlx5_ib_pd_to_mdev(struct mlx5_ib_pd *pd)
 		struct ib_pd * : __ib_pd_to_mdev, \
 		struct mlx5_ib_pd * : __mlx5_ib_pd_to_mdev)(pd)
 
+static inline struct mlx5r_gvmi *ibqp_to_gvmi(struct ib_qp *ibqp)
+{
+	/* Only XRC target QPs have no PD, and XRC is out of scope for SD */
+	if (!ibqp->pd)
+		return &to_dev(ibqp->device)->gvmi[0];
+	return to_mpd(ibqp->pd)->gvmi;
+}
+
+static inline struct ib_pd *ibqp_to_pd(struct ib_qp *ibqp)
+{
+	return ibqp->pd ?: ibqp_to_gvmi(ibqp)->devr.p0;
+}
+
 static inline struct mlx5_core_dev *__ibqp_to_mdev(struct ib_qp *ibqp)
 {
-	struct ib_pd *pd = ibqp->pd ?: to_dev(ibqp->device)->devr.p0;
-
-	return pd_to_mdev(pd);
+	return ibqp_to_gvmi(ibqp)->mdev;
 }
 
 static inline struct mlx5_core_dev *__mlx5_ibqp_to_mdev(struct mlx5_ib_qp *qp)
@@ -1389,8 +1400,8 @@ to_mmmap(struct rdma_user_mmap_entry *rdma_entry)
 		struct mlx5_user_mmap_entry, rdma_entry);
 }
 
-int mlx5_ib_dev_res_cq_init(struct mlx5_ib_dev *dev);
-int mlx5_ib_dev_res_srq_init(struct mlx5_ib_dev *dev);
+int mlx5_ib_dev_res_cq_init(struct mlx5r_gvmi *gvmi);
+int mlx5_ib_dev_res_srq_init(struct mlx5r_gvmi *gvmi);
 int mlx5_ib_db_map_user(struct mlx5_ib_ucontext *context,
 			const struct uverbs_attr_bundle *attrs, u16 attr_id,
 			unsigned long virt, struct mlx5_db *db);

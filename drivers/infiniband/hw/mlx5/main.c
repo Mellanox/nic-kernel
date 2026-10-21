@@ -2137,7 +2137,7 @@ static int set_ucontext_resp(struct ib_ucontext *uctx,
 	struct mlx5_bfreg_info *bfregi = &context->bfregi;
 
 	if (MLX5_CAP_GEN(mdev, dump_fill_mkey)) {
-		resp->dump_fill_mkey = dev->mkeys.dump_fill_mkey;
+		resp->dump_fill_mkey = context->gvmi->mkeys.dump_fill_mkey;
 		resp->comp_mask |=
 			MLX5_IB_ALLOC_UCONTEXT_RESP_MASK_DUMP_FILL_MKEY;
 	}
@@ -3090,7 +3090,7 @@ static int handle_port_change(struct mlx5_ib_dev *ibdev, u32 port, u8 sub_type,
 			      struct ib_event *ibev)
 {
 	if (!rdma_is_port_valid(&ibdev->ib_dev, port) ||
-	    port > ARRAY_SIZE(ibdev->devr.ports)) {
+	    port > ARRAY_SIZE(ibdev->port_res)) {
 		mlx5_ib_warn(ibdev, "warning: event on port %d\n", port);
 		return -EINVAL;
 	}
@@ -3125,7 +3125,7 @@ static int handle_port_change(struct mlx5_ib_dev *ibdev, u32 port, u8 sub_type,
 
 	case MLX5_PORT_CHANGE_SUBTYPE_PKEY:
 		ibev->event = IB_EVENT_PKEY_CHANGE;
-		schedule_work(&ibdev->devr.ports[port - 1].pkey_change_work);
+		schedule_work(&ibdev->port_res[port - 1].pkey_change_work);
 		break;
 
 	case MLX5_PORT_CHANGE_SUBTYPE_GUID:
@@ -3446,9 +3446,10 @@ static u8 mlx5_get_umr_fence(u8 umr_fence_cap)
 	}
 }
 
-int mlx5_ib_dev_res_cq_init(struct mlx5_ib_dev *dev)
+int mlx5_ib_dev_res_cq_init(struct mlx5r_gvmi *gvmi)
 {
-	struct mlx5_ib_resources *devr = &dev->devr;
+	struct mlx5_ib_resources *devr = &gvmi->devr;
+	struct mlx5_ib_dev *dev = gvmi->dev;
 	struct ib_cq_init_attr cq_attr = {.cqe = 1};
 	struct ib_device *ibdev;
 	struct ib_pd *pd;
@@ -3493,9 +3494,10 @@ unlock:
 	return ret;
 }
 
-int mlx5_ib_dev_res_srq_init(struct mlx5_ib_dev *dev)
+int mlx5_ib_dev_res_srq_init(struct mlx5r_gvmi *gvmi)
 {
-	struct mlx5_ib_resources *devr = &dev->devr;
+	struct mlx5_ib_resources *devr = &gvmi->devr;
+	struct mlx5_ib_dev *dev = gvmi->dev;
 	struct ib_srq_init_attr attr;
 	struct ib_srq *s0 = NULL, *s1;
 	int ret = 0;
@@ -3511,7 +3513,7 @@ int mlx5_ib_dev_res_srq_init(struct mlx5_ib_dev *dev)
 	if (devr->s1)
 		goto unlock;
 
-	ret = mlx5_ib_dev_res_cq_init(dev);
+	ret = mlx5_ib_dev_res_cq_init(gvmi);
 	if (ret)
 		goto unlock;
 
@@ -3521,7 +3523,7 @@ int mlx5_ib_dev_res_srq_init(struct mlx5_ib_dev *dev)
 	 * qp.c are inside XRC QP paths that the verbs layer blocks before
 	 * reaching this driver when xrc=0, so NULL is safe.
 	 */
-	if (MLX5_CAP_GEN(dev->mdev, xrc)) {
+	if (MLX5_CAP_GEN(gvmi->mdev, xrc)) {
 		memset(&attr, 0, sizeof(attr));
 		attr.attr.max_sge = 1;
 		attr.attr.max_wr = 1;
@@ -3562,33 +3564,33 @@ unlock:
 	return ret;
 }
 
-static int mlx5_ib_dev_res_init(struct mlx5_ib_dev *dev)
+static int _mlx5_ib_dev_res_init(struct mlx5r_gvmi *gvmi)
 {
-	struct mlx5_ib_resources *devr = &dev->devr;
+	struct mlx5_ib_resources *devr = &gvmi->devr;
 	int ret;
 
 	mutex_init(&devr->cq_lock);
 	mutex_init(&devr->srq_lock);
 
-	if (!MLX5_CAP_GEN(dev->mdev, xrc))
+	if (!MLX5_CAP_GEN(gvmi->mdev, xrc))
 		return 0;
 
-	ret = mlx5_cmd_xrcd_alloc(dev->mdev, &devr->xrcdn0, 0);
+	ret = mlx5_cmd_xrcd_alloc(gvmi->mdev, &devr->xrcdn0, 0);
 	if (ret)
 		return ret;
 
-	ret = mlx5_cmd_xrcd_alloc(dev->mdev, &devr->xrcdn1, 0);
+	ret = mlx5_cmd_xrcd_alloc(gvmi->mdev, &devr->xrcdn1, 0);
 	if (ret) {
-		mlx5_cmd_xrcd_dealloc(dev->mdev, devr->xrcdn0, 0);
+		mlx5_cmd_xrcd_dealloc(gvmi->mdev, devr->xrcdn0, 0);
 		return ret;
 	}
 
 	return 0;
 }
 
-static void mlx5_ib_dev_res_cleanup(struct mlx5_ib_dev *dev)
+static void _mlx5_ib_dev_res_cleanup(struct mlx5r_gvmi *gvmi)
 {
-	struct mlx5_ib_resources *devr = &dev->devr;
+	struct mlx5_ib_resources *devr = &gvmi->devr;
 
 	/* After s0/s1 init, they are not unset during the device lifetime. */
 	if (devr->s1) {
@@ -3596,9 +3598,9 @@ static void mlx5_ib_dev_res_cleanup(struct mlx5_ib_dev *dev)
 		if (devr->s0)
 			ib_destroy_srq(devr->s0);
 	}
-	if (MLX5_CAP_GEN(dev->mdev, xrc)) {
-		mlx5_cmd_xrcd_dealloc(dev->mdev, devr->xrcdn1, 0);
-		mlx5_cmd_xrcd_dealloc(dev->mdev, devr->xrcdn0, 0);
+	if (MLX5_CAP_GEN(gvmi->mdev, xrc)) {
+		mlx5_cmd_xrcd_dealloc(gvmi->mdev, devr->xrcdn1, 0);
+		mlx5_cmd_xrcd_dealloc(gvmi->mdev, devr->xrcdn0, 0);
 	}
 	/* After p0/c0 init, they are not unset during the device lifetime. */
 	if (devr->c0) {
@@ -3607,6 +3609,33 @@ static void mlx5_ib_dev_res_cleanup(struct mlx5_ib_dev *dev)
 	}
 	mutex_destroy(&devr->cq_lock);
 	mutex_destroy(&devr->srq_lock);
+}
+
+static void mlx5_ib_dev_res_cleanup(struct mlx5_ib_dev *dev)
+{
+	int i;
+
+	for (i = dev->num_gvmis - 1; i >= 0; i--)
+		_mlx5_ib_dev_res_cleanup(&dev->gvmi[i]);
+}
+
+static int mlx5_ib_dev_res_init(struct mlx5_ib_dev *dev)
+{
+	struct mlx5r_gvmi *gvmi;
+	int ret, i;
+
+	mlx5r_for_each_gvmi(dev, gvmi, i) {
+		ret = _mlx5_ib_dev_res_init(gvmi);
+		if (ret)
+			goto err;
+	}
+
+	return 0;
+
+err:
+	while (--i >= 0)
+		_mlx5_ib_dev_res_cleanup(&dev->gvmi[i]);
+	return ret;
 }
 
 static u32 get_core_cap_flags(struct ib_device *ibdev,
@@ -4589,9 +4618,11 @@ static int mlx5_ib_stage_init_init(struct mlx5_ib_dev *dev)
 	spin_lock_init(&dev->pending_events_lock);
 	INIT_WORK(&dev->pending_events_work, mlx5_ib_replay_port_events);
 
-	err = mlx5r_cmd_query_special_mkeys(dev);
-	if (err)
-		return err;
+	mlx5r_for_each_gvmi(dev, gvmi, i) {
+		err = mlx5r_cmd_query_special_mkeys(gvmi);
+		if (err)
+			return err;
+	}
 
 	err = mlx5r_macsec_init_gids_and_devlist(dev);
 	if (err)
@@ -5158,11 +5189,10 @@ static void mlx5_ib_stage_delay_drop_cleanup(struct mlx5_ib_dev *dev)
 
 static int mlx5_ib_stage_dev_notifier_init(struct mlx5_ib_dev *dev)
 {
-	struct mlx5_ib_resources *devr = &dev->devr;
 	int port;
 
-	for (port = 0; port < ARRAY_SIZE(devr->ports); ++port)
-		INIT_WORK(&devr->ports[port].pkey_change_work,
+	for (port = 0; port < ARRAY_SIZE(dev->port_res); ++port)
+		INIT_WORK(&dev->port_res[port].pkey_change_work,
 			  pkey_change_handler);
 
 	dev->mdev_events.notifier_call = mlx5_ib_event;
@@ -5190,13 +5220,12 @@ static void mlx5_ib_stage_macsec_notifier_cleanup(struct mlx5_ib_dev *dev)
 
 static void mlx5_ib_stage_event_flush_cleanup(struct mlx5_ib_dev *dev)
 {
-	struct mlx5_ib_resources *devr = &dev->devr;
 	int port;
 
 	flush_workqueue(mlx5_ib_event_wq);
 
-	for (port = 0; port < ARRAY_SIZE(devr->ports); ++port)
-		cancel_work_sync(&devr->ports[port].pkey_change_work);
+	for (port = 0; port < ARRAY_SIZE(dev->port_res); ++port)
+		cancel_work_sync(&dev->port_res[port].pkey_change_work);
 }
 
 static int mlx5_ib_stage_active_init(struct mlx5_ib_dev *dev)

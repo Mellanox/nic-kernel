@@ -112,7 +112,7 @@ static void populate_ksm(struct mlx5_ksm *pksm, size_t idx, size_t nentries,
 	u64 step = MLX5_CAP_ODP(mdev, mem_page_fault) ? mlx5_imr_mtt_size : 0;
 	__be32 key = MLX5_CAP_ODP(mdev, mem_page_fault) ?
 			     cpu_to_be32(imr->null_mmkey.key) :
-			     mr_to_dev(imr)->mkeys.null_mkey;
+			     imr->gvmi->mkeys.null_mkey;
 	u64 va = MLX5_CAP_ODP(mdev, mem_page_fault) ?
 			     idx * mlx5_imr_mtt_size : 0;
 
@@ -1141,6 +1141,7 @@ static int pagefault_data_segments(struct mlx5_ib_dev *dev,
 				   void *wqe_end, u32 *bytes_mapped,
 				   u32 *total_wqe_bytes, bool receive_queue)
 {
+	struct mlx5r_gvmi *gvmi = pf_eq_to_gvmi(pfault->eq);
 	int ret = 0;
 	u64 io_virt;
 	__be32 key;
@@ -1172,7 +1173,7 @@ static int pagefault_data_segments(struct mlx5_ib_dev *dev,
 
 		/* receive WQE end of sg list. */
 		if (receive_queue && bcnt == 0 &&
-		    key == dev->mkeys.terminate_scatter_list_mkey &&
+		    key == gvmi->mkeys.terminate_scatter_list_mkey &&
 		    io_virt == 0)
 			break;
 

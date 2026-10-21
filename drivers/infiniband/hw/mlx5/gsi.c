@@ -97,7 +97,7 @@ int mlx5_ib_create_gsi(struct ib_pd *pd, struct mlx5_ib_qp *mqp,
 	int ret;
 
 	if (!rdma_is_port_valid(&dev->ib_dev, port_num) ||
-	    port_num > ARRAY_SIZE(dev->devr.ports))
+	    port_num > ARRAY_SIZE(dev->port_res))
 		return -EINVAL;
 
 	if (mlx5_ib_deth_sqpn_cap(mdev)) {
@@ -119,7 +119,7 @@ int mlx5_ib_create_gsi(struct ib_pd *pd, struct mlx5_ib_qp *mqp,
 		goto err_free_tx;
 	}
 
-	if (dev->devr.ports[port_num - 1].gsi) {
+	if (dev->port_res[port_num - 1].gsi) {
 		mlx5_ib_warn(dev, "GSI QP already exists on port %d\n",
 			     port_num);
 		ret = -EBUSY;
@@ -158,7 +158,7 @@ int mlx5_ib_create_gsi(struct ib_pd *pd, struct mlx5_ib_qp *mqp,
 		goto err_destroy_cq;
 	}
 
-	dev->devr.ports[attr->port_num - 1].gsi = gsi;
+	dev->port_res[attr->port_num - 1].gsi = gsi;
 	return 0;
 
 err_destroy_cq:
@@ -184,7 +184,7 @@ int mlx5_ib_destroy_gsi(struct mlx5_ib_qp *mqp)
 			     ret);
 		return ret;
 	}
-	dev->devr.ports[port_num - 1].gsi = NULL;
+	dev->port_res[port_num - 1].gsi = NULL;
 	gsi->rx_qp = NULL;
 
 	for (qp_index = 0; qp_index < gsi->num_qps; ++qp_index) {
