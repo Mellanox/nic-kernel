@@ -1143,7 +1143,7 @@ static int _create_kernel_qp(struct mlx5_ib_dev *dev,
 			     struct mlx5_ib_qp *qp, u32 **in, int *inlen,
 			     struct mlx5_ib_qp_base *base)
 {
-	struct mlx5r_gvmi *gvmi = to_mpd(qp->ibqp.pd)->gvmi;
+	struct mlx5r_gvmi *gvmi = ibqp_to_gvmi(&qp->ibqp);
 	struct mlx5_core_dev *mdev = qp_to_mdev(qp);
 	int uar_index;
 	void *qpc;
@@ -2052,7 +2052,7 @@ static int create_xrc_tgt_qp(struct mlx5_ib_dev *dev, struct mlx5_ib_qp *qp,
 {
 	struct ib_qp_init_attr *attr = params->attr;
 	u32 uidx = params->uidx;
-	struct mlx5_ib_resources *devr = &dev->devr;
+	struct mlx5_ib_resources *devr = &ibqp_to_gvmi(&qp->ibqp)->devr;
 	u32 out[MLX5_ST_SZ_DW(create_qp_out)] = {};
 	int inlen = MLX5_ST_SZ_BYTES(create_qp_in);
 	struct mlx5_core_dev *mdev = qp_to_mdev(qp);
@@ -2132,7 +2132,7 @@ static int create_dci(struct mlx5_ib_dev *dev, struct ib_pd *pd,
 	u32 out[MLX5_ST_SZ_DW(create_qp_out)] = {};
 	struct ib_udata *udata = params->udata;
 	u32 uidx = params->uidx;
-	struct mlx5_ib_resources *devr = &dev->devr;
+	struct mlx5_ib_resources *devr = &to_mpd(pd)->gvmi->devr;
 	int inlen = MLX5_ST_SZ_BYTES(create_qp_in);
 	struct mlx5_core_dev *mdev = pd_to_mdev(pd);
 	struct mlx5_ib_cq *send_cq;
@@ -2293,7 +2293,7 @@ static int create_user_qp(struct mlx5_ib_dev *dev, struct ib_pd *pd,
 	u32 out[MLX5_ST_SZ_DW(create_qp_out)] = {};
 	struct ib_udata *udata = params->udata;
 	u32 uidx = params->uidx;
-	struct mlx5_ib_resources *devr = &dev->devr;
+	struct mlx5_ib_resources *devr = &to_mpd(pd)->gvmi->devr;
 	int inlen = MLX5_ST_SZ_BYTES(create_qp_in);
 	struct mlx5_core_dev *mdev = pd_to_mdev(pd);
 	struct mlx5_ib_cq *send_cq;
@@ -2494,7 +2494,7 @@ static int create_kernel_qp(struct mlx5_ib_dev *dev, struct ib_pd *pd,
 {
 	struct ib_qp_init_attr *attr = params->attr;
 	u32 uidx = params->uidx;
-	struct mlx5_ib_resources *devr = &dev->devr;
+	struct mlx5_ib_resources *devr = &to_mpd(pd)->gvmi->devr;
 	u32 out[MLX5_ST_SZ_DW(create_qp_out)] = {};
 	int inlen = MLX5_ST_SZ_BYTES(create_qp_in);
 	struct mlx5_core_dev *mdev = pd_to_mdev(pd);
@@ -2539,7 +2539,7 @@ static int create_kernel_qp(struct mlx5_ib_dev *dev, struct ib_pd *pd,
 	MLX5_SET(qpc, qpc, pm_state, MLX5_QP_PM_MIGRATED);
 
 	if (attr->qp_type == MLX5_IB_QPT_REG_UMR) {
-		if (!MLX5_CAP_GEN(dev->mdev, qp_latency_sensitive_disable))
+		if (!MLX5_CAP_GEN(mdev, qp_latency_sensitive_disable))
 			MLX5_SET(qpc, qpc, latency_sensitive, 1);
 	} else {
 		MLX5_SET(qpc, qpc, pd, to_mpd(pd ? pd : devr->p0)->pdn);
@@ -3343,7 +3343,7 @@ int mlx5_ib_create_qp(struct ib_qp *ibqp, struct ib_qp_init_attr *attr,
 	enum ib_qp_type type;
 	int err;
 
-	err = mlx5_ib_dev_res_srq_init(dev);
+	err = mlx5_ib_dev_res_srq_init(ibqp_to_gvmi(ibqp));
 	if (err)
 		return err;
 
@@ -4341,7 +4341,6 @@ static int __mlx5_ib_modify_qp(struct ib_qp *ibqp,
 	struct mlx5_ib_qp_base *base = &qp->trans_qp.base;
 	struct mlx5_ib_cq *send_cq, *recv_cq;
 	struct mlx5_rate_limit_ctx rl_ctx = {};
-	struct mlx5_ib_pd *pd;
 	enum mlx5_qp_state mlx5_cur, mlx5_new;
 	void *qpc, *pri_path, *alt_path;
 	enum mlx5_qp_optpar optpar = 0;
@@ -4359,7 +4358,6 @@ static int __mlx5_ib_modify_qp(struct ib_qp *ibqp,
 	if (!qpc)
 		return -ENOMEM;
 
-	pd = to_mpd(qp->ibqp.pd);
 	MLX5_SET(qpc, qpc, st, mlx5_st);
 
 	if (!(attr_mask & IB_QP_PATH_MIG_STATE)) {
@@ -4454,7 +4452,7 @@ static int __mlx5_ib_modify_qp(struct ib_qp *ibqp,
 	get_cqs(qp->type, qp->ibqp.send_cq, qp->ibqp.recv_cq,
 		&send_cq, &recv_cq);
 
-	MLX5_SET(qpc, qpc, pd, pd ? pd->pdn : to_mpd(dev->devr.p0)->pdn);
+	MLX5_SET(qpc, qpc, pd, to_mpd(ibqp_to_pd(ibqp))->pdn);
 	if (send_cq)
 		MLX5_SET(qpc, qpc, cqn_snd, send_cq->mcq.cqn);
 	if (recv_cq)
