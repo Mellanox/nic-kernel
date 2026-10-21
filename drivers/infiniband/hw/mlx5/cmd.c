@@ -5,37 +5,39 @@
 
 #include "cmd.h"
 
-int mlx5r_cmd_query_special_mkeys(struct mlx5_ib_dev *dev)
+int mlx5r_cmd_query_special_mkeys(struct mlx5r_gvmi *gvmi)
 {
 	u32 out[MLX5_ST_SZ_DW(query_special_contexts_out)] = {};
 	u32 in[MLX5_ST_SZ_DW(query_special_contexts_in)] = {};
+	struct mlx5_special_mkeys *mkeys = &gvmi->mkeys;
+	struct mlx5_core_dev *mdev = gvmi->mdev;
 	bool is_terminate, is_dump, is_null;
 	int err;
 
-	is_terminate = MLX5_CAP_GEN(dev->mdev, terminate_scatter_list_mkey);
-	is_dump = MLX5_CAP_GEN(dev->mdev, dump_fill_mkey);
-	is_null = MLX5_CAP_GEN(dev->mdev, null_mkey);
+	is_terminate = MLX5_CAP_GEN(mdev, terminate_scatter_list_mkey);
+	is_dump = MLX5_CAP_GEN(mdev, dump_fill_mkey);
+	is_null = MLX5_CAP_GEN(mdev, null_mkey);
 
-	dev->mkeys.terminate_scatter_list_mkey = MLX5_TERMINATE_SCATTER_LIST_LKEY;
+	mkeys->terminate_scatter_list_mkey = MLX5_TERMINATE_SCATTER_LIST_LKEY;
 	if (!is_terminate && !is_dump && !is_null)
 		return 0;
 
 	MLX5_SET(query_special_contexts_in, in, opcode,
 		 MLX5_CMD_OP_QUERY_SPECIAL_CONTEXTS);
-	err = mlx5_cmd_exec_inout(dev->mdev, query_special_contexts, in, out);
+	err = mlx5_cmd_exec_inout(mdev, query_special_contexts, in, out);
 	if (err)
 		return err;
 
 	if (is_dump)
-		dev->mkeys.dump_fill_mkey = MLX5_GET(query_special_contexts_out,
-						     out, dump_fill_mkey);
+		mkeys->dump_fill_mkey = MLX5_GET(query_special_contexts_out,
+						 out, dump_fill_mkey);
 
 	if (is_null)
-		dev->mkeys.null_mkey = cpu_to_be32(
+		mkeys->null_mkey = cpu_to_be32(
 			MLX5_GET(query_special_contexts_out, out, null_mkey));
 
 	if (is_terminate)
-		dev->mkeys.terminate_scatter_list_mkey =
+		mkeys->terminate_scatter_list_mkey =
 			cpu_to_be32(MLX5_GET(query_special_contexts_out, out,
 					     terminate_scatter_list_mkey));
 

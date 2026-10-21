@@ -198,6 +198,7 @@ int mlx5_ib_create_srq(struct ib_srq *ib_srq,
 	struct mlx5_ib_dev *dev = to_dev(ib_srq->device);
 	struct mlx5_ib_srq *srq = to_msrq(ib_srq);
 	struct mlx5_core_dev *mdev = pd_to_mdev(ib_srq->pd);
+	struct mlx5_ib_resources *devr = &to_mpd(ib_srq->pd)->gvmi->devr;
 	size_t desc_size;
 	size_t buf_size;
 	int err;
@@ -220,7 +221,7 @@ int mlx5_ib_create_srq(struct ib_srq *ib_srq,
 		return -EINVAL;
 	}
 
-	err = mlx5_ib_dev_res_cq_init(dev);
+	err = mlx5_ib_dev_res_cq_init(to_mpd(ib_srq->pd)->gvmi);
 	if (err)
 		return err;
 
@@ -268,7 +269,7 @@ int mlx5_ib_create_srq(struct ib_srq *ib_srq,
 	if (init_attr->srq_type == IB_SRQT_XRC && init_attr->ext.xrc.xrcd)
 		in.xrcd = to_mxrcd(init_attr->ext.xrc.xrcd)->xrcdn;
 	else
-		in.xrcd = dev->devr.xrcdn0;
+		in.xrcd = devr->xrcdn0;
 
 	if (init_attr->srq_type == IB_SRQT_TM) {
 		in.tm_log_list_size =
@@ -285,7 +286,7 @@ int mlx5_ib_create_srq(struct ib_srq *ib_srq,
 	if (ib_srq_has_cq(init_attr->srq_type))
 		in.cqn = to_mcq(init_attr->ext.cq)->mcq.cqn;
 	else
-		in.cqn = to_mcq(dev->devr.c0)->mcq.cqn;
+		in.cqn = to_mcq(devr->c0)->mcq.cqn;
 
 	in.pd = to_mpd(ib_srq->pd)->pdn;
 	in.db_record = srq->db.dma;
@@ -411,7 +412,7 @@ int mlx5_ib_post_srq_recv(struct ib_srq *ibsrq, const struct ib_recv_wr *wr,
 	struct mlx5_ib_srq *srq = to_msrq(ibsrq);
 	struct mlx5_wqe_srq_next_seg *next;
 	struct mlx5_wqe_data_seg *scat;
-	struct mlx5_ib_dev *dev = to_dev(ibsrq->device);
+	struct mlx5r_gvmi *gvmi = to_mpd(ibsrq->pd)->gvmi;
 	struct mlx5_core_dev *mdev = pd_to_mdev(ibsrq->pd);
 	unsigned long flags;
 	int err = 0;
@@ -453,7 +454,7 @@ int mlx5_ib_post_srq_recv(struct ib_srq *ibsrq, const struct ib_recv_wr *wr,
 
 		if (i < srq->msrq.max_avail_gather) {
 			scat[i].byte_count = 0;
-			scat[i].lkey = dev->mkeys.terminate_scatter_list_mkey;
+			scat[i].lkey = gvmi->mkeys.terminate_scatter_list_mkey;
 			scat[i].addr       = 0;
 		}
 	}

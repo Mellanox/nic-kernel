@@ -37,7 +37,7 @@
 #include <linux/kernel.h>
 #include <linux/mlx5/driver.h>
 
-int mlx5r_cmd_query_special_mkeys(struct mlx5_ib_dev *dev);
+int mlx5r_cmd_query_special_mkeys(struct mlx5r_gvmi *gvmi);
 int mlx5_cmd_query_cong_params(struct mlx5_core_dev *mdev, int cong_point,
 			       void *out);
 int mlx5_cmd_dealloc_pd(struct mlx5_core_dev *mdev, u32 pdn, u16 uid);
