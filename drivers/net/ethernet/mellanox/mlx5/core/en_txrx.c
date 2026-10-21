@@ -47,6 +47,12 @@ static inline bool mlx5e_channel_no_affinity_change(struct mlx5e_channel *c)
 	if (test_bit(NAPI_STATE_IN_BUSY_POLL, &c->napi.state))
 		return true;
 
+	/* A NAPI thread runs where the scheduler puts it, which says
+	 * nothing about the affinity of the interrupt.
+	 */
+	if (test_bit(NAPI_STATE_SCHED_THREADED, &c->napi.state))
+		return true;
+
 	return cpumask_test_cpu(current_cpu, c->aff_mask);
 }
 
