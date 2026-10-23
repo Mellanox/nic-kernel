@@ -1703,7 +1703,9 @@ mlx5e_skb_from_cqe_nonlinear(struct mlx5e_rq *rq, struct mlx5e_wqe_frag_info *wi
 
 		nr_frags_free = old_nr_frags - sinfo->nr_frags;
 		if (unlikely(nr_frags_free))
-			truesize -= nr_frags_free * frag_info->frag_stride;
+			/* All frags have the same stride in XDP mode. */
+			truesize -= nr_frags_free *
+				    rq->wqe.info.arr[0].frag_stride;
 	}
 
 	skb = mlx5e_build_linear_skb(
