@@ -1561,15 +1561,26 @@ EXPORT_SYMBOL(ib_register_device);
 /* Callers must hold a get on the device. */
 static void __ib_unregister_device(struct ib_device *ib_dev)
 {
-	struct ib_device *sub, *tmp;
+	struct ib_device *sub;
 
+	/*
+	 * Don't hold subdev_lock across del_sub_dev(): unregistering the
+	 * sub device waits for its refcount, and a concurrent
+	 * ib_del_sub_device_and_put() holds a reference while it waits for
+	 * subdev_lock. Whoever unlinks the sub device first owns its
+	 * deletion.
+	 */
 	mutex_lock(&ib_dev->subdev_lock);
-	list_for_each_entry_safe_reverse(sub, tmp,
-					 &ib_dev->subdev_list_head,
-					 subdev_list) {
-		list_del(&sub->subdev_list);
+	while (!list_empty(&ib_dev->subdev_list_head)) {
+		sub = list_last_entry(&ib_dev->subdev_list_head,
+				      struct ib_device, subdev_list);
+		list_del_init(&sub->subdev_list);
+		mutex_unlock(&ib_dev->subdev_lock);
+
 		ib_dev->ops.del_sub_dev(sub);
 		ib_device_put(ib_dev);
+
+		mutex_lock(&ib_dev->subdev_lock);
 	}
 	mutex_unlock(&ib_dev->subdev_lock);
 
@@ -3101,7 +3112,13 @@ int ib_del_sub_device_and_put(struct ib_device *sub)
 	}
 
 	mutex_lock(&parent->subdev_lock);
-	list_del(&sub->subdev_list);
+	if (list_empty(&sub->subdev_list)) {
+		/* Not on the list: being removed already, or not added yet */
+		mutex_unlock(&parent->subdev_lock);
+		ib_device_put(sub);
+		return -ENODEV;
+	}
+	list_del_init(&sub->subdev_list);
 	mutex_unlock(&parent->subdev_lock);
 
 	ib_device_put(sub);
