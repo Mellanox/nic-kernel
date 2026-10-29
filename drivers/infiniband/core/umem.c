@@ -47,15 +47,15 @@
 
 #define RESCHED_LOOP_CNT_THRESHOLD 0x1000
 
-static void __ib_umem_release(struct ib_device *dev, struct ib_umem *umem, int dirty)
+static void __ib_umem_release(struct ib_umem *umem, int dirty)
 {
 	bool make_dirty = umem->writable && dirty;
 	struct scatterlist *sg;
 	unsigned int i;
 
-	if (dirty)
-		ib_dma_unmap_sgtable_attrs(dev, &umem->sgt_append.sgt,
-					   umem->dma_dir, umem->dma_attrs);
+	if (dirty && !ib_uses_virt_dma(umem->dma_device))
+		dma_unmap_sgtable(umem->dma_device, &umem->sgt_append.sgt,
+				  umem->dma_dir, umem->dma_attrs);
 
 	for_each_sgtable_sg(&umem->sgt_append.sgt, sg, i) {
 		unpin_user_page_range_dirty_lock(sg_page(sg),
@@ -165,6 +165,7 @@ static inline enum dma_data_direction ib_access_dma_dir(int access)
 }
 
 static struct ib_umem *__ib_umem_get_va(struct ib_device *device,
+					struct device *dma_device,
 					unsigned long addr, size_t size,
 					int access,
 					enum dma_data_direction dir)
@@ -178,6 +179,7 @@ static struct ib_umem *__ib_umem_get_va(struct ib_device *device,
 	unsigned long npages;
 	int pinned, ret;
 	unsigned int gup_flags = FOLL_LONGTERM;
+	unsigned int max_seg;
 
 	if (device->cc_dma_bounce)
 		return ERR_PTR(-EOPNOTSUPP);
@@ -199,7 +201,7 @@ static struct ib_umem *__ib_umem_get_va(struct ib_device *device,
 	umem = kzalloc_obj(*umem);
 	if (!umem)
 		return ERR_PTR(-ENOMEM);
-	umem->ibdev      = device;
+	umem->dma_device = dma_device;
 	umem->length     = size;
 	umem->address    = addr;
 	/*
@@ -243,6 +245,9 @@ static struct ib_umem *__ib_umem_get_va(struct ib_device *device,
 	if (umem->writable)
 		gup_flags |= FOLL_WRITE;
 
+	max_seg = ib_uses_virt_dma(dma_device) ? UINT_MAX :
+		  dma_get_max_seg_size(dma_device);
+
 	while (npages) {
 		cond_resched();
 		pinned = pin_user_pages_fast(cur_base,
@@ -259,7 +264,7 @@ static struct ib_umem *__ib_umem_get_va(struct ib_device *device,
 		npages -= pinned;
 		ret = sg_alloc_append_table_from_pages(
 			&umem->sgt_append, page_list, pinned, 0,
-			pinned << PAGE_SHIFT, ib_dma_max_seg_size(device),
+			pinned << PAGE_SHIFT, max_seg,
 			npages, GFP_KERNEL);
 		if (ret) {
 			unpin_user_pages_dirty_lock(page_list, pinned, 0);
@@ -267,14 +272,18 @@ static struct ib_umem *__ib_umem_get_va(struct ib_device *device,
 		}
 	}
 
-	ret = ib_dma_map_sgtable_attrs(device, &umem->sgt_append.sgt,
-				       dir, umem->dma_attrs);
+	if (ib_uses_virt_dma(dma_device))
+		ret = ib_dma_map_sgtable_attrs(device, &umem->sgt_append.sgt,
+					       dir, umem->dma_attrs);
+	else
+		ret = dma_map_sgtable(dma_device, &umem->sgt_append.sgt, dir,
+				      umem->dma_attrs);
 	if (ret)
 		goto umem_release;
 	goto out;
 
 umem_release:
-	__ib_umem_release(device, umem, 0);
+	__ib_umem_release(umem, 0);
 	atomic64_sub(ib_umem_num_pages(umem), &mm->pinned_vm);
 out:
 	kfree(page_list);
@@ -293,7 +302,7 @@ umem_kfree:
  * dmabuf subsystem and this argument is ignored for that type.
  */
 static struct ib_umem *
-__ib_umem_get_desc_dir(struct ib_device *device,
+__ib_umem_get_desc_dir(struct ib_device *device, struct device *dma_device,
 		       const struct ib_uverbs_buffer_desc *desc,
 		       int access, enum dma_data_direction dir)
 {
@@ -308,15 +317,18 @@ __ib_umem_get_desc_dir(struct ib_device *device,
 
 	switch (desc->type) {
 	case IB_UVERBS_BUFFER_TYPE_DMABUF:
-		umem_dmabuf = ib_umem_dmabuf_get_pinned(device, desc->addr,
-							desc->length, desc->fd,
-							access);
+		umem_dmabuf =
+			ib_umem_dmabuf_get_pinned_with_dma_device(dma_device,
+								  desc->addr,
+								  desc->length,
+								  desc->fd,
+								  access);
 		if (IS_ERR(umem_dmabuf))
 			return ERR_CAST(umem_dmabuf);
 		return &umem_dmabuf->umem;
 	case IB_UVERBS_BUFFER_TYPE_VA:
-		return __ib_umem_get_va(device, desc->addr, desc->length,
-					access, dir);
+		return __ib_umem_get_va(device, dma_device, desc->addr,
+					desc->length, access, dir);
 	default:
 		return ERR_PTR(-EINVAL);
 	}
@@ -334,10 +346,21 @@ struct ib_umem *ib_umem_get_desc(struct ib_device *device,
 				 const struct ib_uverbs_buffer_desc *desc,
 				 int access)
 {
-	return __ib_umem_get_desc_dir(device, desc, access,
-				      ib_access_dma_dir(access));
+	return ib_umem_get_desc_with_dma_device(device, device->dma_device,
+						desc, access);
 }
 EXPORT_SYMBOL(ib_umem_get_desc);
+
+struct ib_umem *
+ib_umem_get_desc_with_dma_device(struct ib_device *device,
+				 struct device *dma_device,
+				 const struct ib_uverbs_buffer_desc *desc,
+				 int access)
+{
+	return __ib_umem_get_desc_dir(device, dma_device, desc, access,
+				      ib_access_dma_dir(access));
+}
+EXPORT_SYMBOL(ib_umem_get_desc_with_dma_device);
 
 /*
  * Per-command legacy buffer-desc filler.
@@ -396,14 +419,14 @@ static int ib_umem_resolve_desc(const struct uverbs_attr_bundle *attrs,
  *                          @min_size.
  */
 static struct ib_umem *
-ib_umem_get_desc_check(struct ib_device *device,
+ib_umem_get_desc_check(struct ib_device *device, struct device *dma_device,
 		       const struct ib_uverbs_buffer_desc *desc,
 		       size_t min_size, int access,
 		       enum dma_data_direction dir)
 {
 	struct ib_umem *umem;
 
-	umem = __ib_umem_get_desc_dir(device, desc, access, dir);
+	umem = __ib_umem_get_desc_dir(device, dma_device, desc, access, dir);
 	if (IS_ERR(umem))
 		return umem;
 	if (umem->length < min_size) {
@@ -421,7 +444,7 @@ ib_umem_get_desc_check(struct ib_device *device,
  * buffer; ERR_PTR(...) on error.
  */
 static struct ib_umem *
-ib_umem_get_from_attrs(struct ib_device *device,
+ib_umem_get_from_attrs(struct ib_device *device, struct device *dma_device,
 		       const struct uverbs_attr_bundle *attrs,
 		       u16 attr_id, ib_umem_buf_desc_filler_t legacy_filler,
 		       size_t size, int access, enum dma_data_direction dir)
@@ -434,7 +457,8 @@ ib_umem_get_from_attrs(struct ib_device *device,
 		return NULL;
 	if (ret)
 		return ERR_PTR(ret);
-	return ib_umem_get_desc_check(device, &desc, size, access, dir);
+	return ib_umem_get_desc_check(device, dma_device, &desc, size, access,
+				      dir);
 }
 
 /*
@@ -451,6 +475,7 @@ ib_umem_get_from_attrs(struct ib_device *device,
  */
 static struct ib_umem *
 ib_umem_get_from_attrs_or_va(struct ib_device *device,
+			     struct device *dma_device,
 			     const struct uverbs_attr_bundle *attrs,
 			     u16 attr_id,
 			     ib_umem_buf_desc_filler_t legacy_filler,
@@ -469,7 +494,8 @@ ib_umem_get_from_attrs_or_va(struct ib_device *device,
 		};
 	else if (ret)
 		return ERR_PTR(ret);
-	return ib_umem_get_desc_check(device, &desc, size, access, dir);
+	return ib_umem_get_desc_check(device, dma_device, &desc, size, access,
+				      dir);
 }
 
 /**
@@ -487,8 +513,9 @@ struct ib_umem *ib_umem_get_attr(struct ib_device *device,
 				 const struct uverbs_attr_bundle *attrs,
 				 u16 attr_id, size_t size, int access)
 {
-	return ib_umem_get_from_attrs(device, attrs, attr_id, NULL, size,
-				      access, ib_access_dma_dir(access));
+	return ib_umem_get_from_attrs(device, device->dma_device, attrs,
+				      attr_id, NULL, size, access,
+				      ib_access_dma_dir(access));
 }
 EXPORT_SYMBOL(ib_umem_get_attr);
 
@@ -526,11 +553,25 @@ struct ib_umem *ib_umem_get_attr_or_va(struct ib_device *device,
 				       u16 attr_id, u64 addr, size_t size,
 				       int access)
 {
-	return ib_umem_get_from_attrs_or_va(device, attrs, attr_id, NULL, addr,
-					    size, access,
-					    ib_access_dma_dir(access));
+	return ib_umem_get_attr_or_va_with_dma_device(device,
+						      device->dma_device,
+						      attrs, attr_id, addr,
+						      size, access);
 }
 EXPORT_SYMBOL(ib_umem_get_attr_or_va);
+
+struct ib_umem *
+ib_umem_get_attr_or_va_with_dma_device(struct ib_device *device,
+				       struct device *dma_device,
+				       const struct uverbs_attr_bundle *attrs,
+				       u16 attr_id, u64 addr, size_t size,
+				       int access)
+{
+	return ib_umem_get_from_attrs_or_va(device, dma_device, attrs, attr_id,
+					    NULL, addr, size, access,
+					    ib_access_dma_dir(access));
+}
+EXPORT_SYMBOL(ib_umem_get_attr_or_va_with_dma_device);
 
 static int uverbs_create_cq_get_buffer_desc(const struct uverbs_attr_bundle *attrs,
 					    struct ib_uverbs_buffer_desc *desc)
@@ -604,7 +645,7 @@ struct ib_umem *ib_umem_get_cq_buf(struct ib_device *device,
 				   const struct uverbs_attr_bundle *attrs,
 				   size_t size, int access)
 {
-	return ib_umem_get_from_attrs(device, attrs,
+	return ib_umem_get_from_attrs(device, device->dma_device, attrs,
 				      UVERBS_ATTR_CREATE_CQ_BUF_UMEM,
 				      uverbs_create_cq_get_buffer_desc,
 				      size, access, DMA_FROM_DEVICE);
@@ -636,12 +677,25 @@ struct ib_umem *ib_umem_get_cq_buf_or_va(struct ib_device *device,
 					 const struct uverbs_attr_bundle *attrs,
 					 u64 addr, size_t size, int access)
 {
-	return ib_umem_get_from_attrs_or_va(device, attrs,
+	return ib_umem_get_cq_buf_or_va_with_dma_device(device,
+							device->dma_device,
+							attrs, addr, size,
+							access);
+}
+EXPORT_SYMBOL(ib_umem_get_cq_buf_or_va);
+
+struct ib_umem *
+ib_umem_get_cq_buf_or_va_with_dma_device(struct ib_device *device,
+					 struct device *dma_device,
+					 const struct uverbs_attr_bundle *attrs,
+					 u64 addr, size_t size, int access)
+{
+	return ib_umem_get_from_attrs_or_va(device, dma_device, attrs,
 					    UVERBS_ATTR_CREATE_CQ_BUF_UMEM,
 					    uverbs_create_cq_get_buffer_desc,
 					    addr, size, access, DMA_FROM_DEVICE);
 }
-EXPORT_SYMBOL(ib_umem_get_cq_buf_or_va);
+EXPORT_SYMBOL(ib_umem_get_cq_buf_or_va_with_dma_device);
 
 /**
  * ib_umem_release - release pinned memory
@@ -656,7 +710,7 @@ void ib_umem_release(struct ib_umem *umem)
 	if (umem->is_odp)
 		return ib_umem_odp_release(to_ib_umem_odp(umem));
 
-	__ib_umem_release(umem->ibdev, umem, 1);
+	__ib_umem_release(umem, 1);
 
 	atomic64_sub(ib_umem_num_pages(umem), &umem->owning_mm->pinned_vm);
 	mmdrop(umem->owning_mm);

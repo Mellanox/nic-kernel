@@ -113,9 +113,8 @@ void ib_umem_dmabuf_unmap_pages(struct ib_umem_dmabuf *umem_dmabuf)
 }
 EXPORT_SYMBOL(ib_umem_dmabuf_unmap_pages);
 
-static struct ib_umem_dmabuf *
-ib_umem_dmabuf_get_with_dma_device(struct ib_device *device,
-				   struct device *dma_device,
+struct ib_umem_dmabuf *
+ib_umem_dmabuf_get_with_dma_device(struct device *dma_device,
 				   unsigned long offset, size_t size,
 				   int fd, int access,
 				   const struct dma_buf_attach_ops *ops)
@@ -143,7 +142,7 @@ ib_umem_dmabuf_get_with_dma_device(struct ib_device *device,
 	}
 
 	umem = &umem_dmabuf->umem;
-	umem->ibdev = device;
+	umem->dma_device = dma_device;
 	umem->length = size;
 	umem->address = offset;
 	umem->writable = ib_access_writable(access);
@@ -170,14 +169,15 @@ out_release_dmabuf:
 	dma_buf_put(dmabuf);
 	return ret;
 }
+EXPORT_SYMBOL(ib_umem_dmabuf_get_with_dma_device);
 
 struct ib_umem_dmabuf *ib_umem_dmabuf_get(struct ib_device *device,
 					  unsigned long offset, size_t size,
 					  int fd, int access,
 					  const struct dma_buf_attach_ops *ops)
 {
-	return ib_umem_dmabuf_get_with_dma_device(device, device->dma_device,
-						  offset, size, fd, access, ops);
+	return ib_umem_dmabuf_get_with_dma_device(device->dma_device, offset,
+						  size, fd, access, ops);
 }
 EXPORT_SYMBOL(ib_umem_dmabuf_get);
 
@@ -211,8 +211,7 @@ static const struct dma_buf_attach_ops ib_umem_dmabuf_attach_pinned_revocable_op
 };
 
 static struct ib_umem_dmabuf *
-ib_umem_dmabuf_get_pinned_and_lock(struct ib_device *device,
-				   struct device *dma_device,
+ib_umem_dmabuf_get_pinned_and_lock(struct device *dma_device,
 				   unsigned long offset,
 				   size_t size, int fd, int access,
 				   const struct dma_buf_attach_ops *ops)
@@ -221,8 +220,8 @@ ib_umem_dmabuf_get_pinned_and_lock(struct ib_device *device,
 	int err;
 
 	umem_dmabuf =
-		ib_umem_dmabuf_get_with_dma_device(device, dma_device, offset,
-						   size, fd, access, ops);
+		ib_umem_dmabuf_get_with_dma_device(dma_device, offset, size,
+						   fd, access, ops);
 	if (IS_ERR(umem_dmabuf))
 		return umem_dmabuf;
 
@@ -245,13 +244,12 @@ err_release:
 }
 
 struct ib_umem_dmabuf *
-ib_umem_dmabuf_get_pinned_with_dma_device(struct ib_device *device,
-					  struct device *dma_device,
+ib_umem_dmabuf_get_pinned_with_dma_device(struct device *dma_device,
 					  unsigned long offset, size_t size,
 					  int fd, int access)
 {
 	struct ib_umem_dmabuf *umem_dmabuf =
-		ib_umem_dmabuf_get_pinned_and_lock(device, dma_device, offset,
+		ib_umem_dmabuf_get_pinned_and_lock(dma_device, offset,
 						   size, fd, access,
 						   &ib_umem_dmabuf_attach_pinned_ops);
 	if (IS_ERR(umem_dmabuf))
@@ -298,11 +296,24 @@ ib_umem_dmabuf_get_pinned_revocable_and_lock(struct ib_device *device,
 	const struct dma_buf_attach_ops *ops =
 		&ib_umem_dmabuf_attach_pinned_revocable_ops;
 
-	return ib_umem_dmabuf_get_pinned_and_lock(device, device->dma_device,
-						  offset, size, fd, access,
-						  ops);
+	return ib_umem_dmabuf_get_pinned_and_lock(device->dma_device, offset,
+						  size, fd, access, ops);
 }
 EXPORT_SYMBOL(ib_umem_dmabuf_get_pinned_revocable_and_lock);
+
+struct ib_umem_dmabuf *
+ib_umem_dmabuf_get_revocable_and_lock_with_dma_device(struct device *dma_device,
+						      unsigned long offset,
+						      size_t size, int fd,
+						      int access)
+{
+	const struct dma_buf_attach_ops *ops =
+		&ib_umem_dmabuf_attach_pinned_revocable_ops;
+
+	return ib_umem_dmabuf_get_pinned_and_lock(dma_device, offset, size, fd,
+						  access, ops);
+}
+EXPORT_SYMBOL(ib_umem_dmabuf_get_revocable_and_lock_with_dma_device);
 
 void ib_umem_dmabuf_set_revoke_locked(struct ib_umem_dmabuf *umem_dmabuf,
 				      void (*revoke)(void *priv), void *priv)
@@ -319,7 +330,7 @@ struct ib_umem_dmabuf *ib_umem_dmabuf_get_pinned(struct ib_device *device,
 						 size_t size, int fd,
 						 int access)
 {
-	return ib_umem_dmabuf_get_pinned_with_dma_device(device, device->dma_device,
+	return ib_umem_dmabuf_get_pinned_with_dma_device(device->dma_device,
 							 offset, size, fd, access);
 }
 EXPORT_SYMBOL(ib_umem_dmabuf_get_pinned);

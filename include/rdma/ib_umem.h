@@ -14,7 +14,7 @@ struct ib_device;
 struct dma_buf_attach_ops;
 
 struct ib_umem {
-	struct ib_device       *ibdev;
+	struct device          *dma_device;
 	struct mm_struct       *owning_mm;
 	u64 iova;
 	size_t			length;
@@ -85,6 +85,11 @@ struct uverbs_attr_bundle;
 struct ib_umem *ib_umem_get_desc(struct ib_device *device,
 				 const struct ib_uverbs_buffer_desc *desc,
 				 int access);
+struct ib_umem *
+ib_umem_get_desc_with_dma_device(struct ib_device *device,
+				 struct device *dma_device,
+				 const struct ib_uverbs_buffer_desc *desc,
+				 int access);
 struct ib_umem *ib_umem_get_attr(struct ib_device *device,
 				 const struct uverbs_attr_bundle *attrs,
 				 u16 attr_id, size_t size, int access);
@@ -92,10 +97,21 @@ struct ib_umem *ib_umem_get_attr_or_va(struct ib_device *device,
 				       const struct uverbs_attr_bundle *attrs,
 				       u16 attr_id, u64 addr, size_t size,
 				       int access);
+struct ib_umem *
+ib_umem_get_attr_or_va_with_dma_device(struct ib_device *device,
+				       struct device *dma_device,
+				       const struct uverbs_attr_bundle *attrs,
+				       u16 attr_id, u64 addr, size_t size,
+				       int access);
 struct ib_umem *ib_umem_get_cq_buf(struct ib_device *device,
 				   const struct uverbs_attr_bundle *attrs,
 				   size_t size, int access);
 struct ib_umem *ib_umem_get_cq_buf_or_va(struct ib_device *device,
+					 const struct uverbs_attr_bundle *attrs,
+					 u64 addr, size_t size, int access);
+struct ib_umem *
+ib_umem_get_cq_buf_or_va_with_dma_device(struct ib_device *device,
+					 struct device *dma_device,
 					 const struct uverbs_attr_bundle *attrs,
 					 u64 addr, size_t size, int access);
 
@@ -158,6 +174,11 @@ struct ib_umem_dmabuf *ib_umem_dmabuf_get(struct ib_device *device,
 					  unsigned long offset, size_t size,
 					  int fd, int access,
 					  const struct dma_buf_attach_ops *ops);
+struct ib_umem_dmabuf *
+ib_umem_dmabuf_get_with_dma_device(struct device *dma_device,
+				   unsigned long offset, size_t size,
+				   int fd, int access,
+				   const struct dma_buf_attach_ops *ops);
 struct ib_umem_dmabuf *ib_umem_dmabuf_get_pinned(struct ib_device *device,
 						 unsigned long offset,
 						 size_t size, int fd,
@@ -166,11 +187,15 @@ struct ib_umem_dmabuf *
 ib_umem_dmabuf_get_pinned_revocable_and_lock(struct ib_device *device,
 					     unsigned long offset, size_t size,
 					     int fd, int access);
+struct ib_umem_dmabuf *
+ib_umem_dmabuf_get_revocable_and_lock_with_dma_device(struct device *dma_device,
+						      unsigned long offset,
+						      size_t size, int fd,
+						      int access);
 void ib_umem_dmabuf_set_revoke_locked(struct ib_umem_dmabuf *umem_dmabuf,
 				      void (*revoke)(void *priv), void *priv);
 struct ib_umem_dmabuf *
-ib_umem_dmabuf_get_pinned_with_dma_device(struct ib_device *device,
-					  struct device *dma_device,
+ib_umem_dmabuf_get_pinned_with_dma_device(struct device *dma_device,
 					  unsigned long offset, size_t size,
 					  int fd, int access);
 int ib_umem_dmabuf_map_pages(struct ib_umem_dmabuf *umem_dmabuf);
@@ -192,6 +217,16 @@ ib_umem_get_desc(struct ib_device *device,
 {
 	return ERR_PTR(-EOPNOTSUPP);
 }
+
+static inline struct ib_umem *
+ib_umem_get_desc_with_dma_device(struct ib_device *device,
+				 struct device *dma_device,
+				 const struct ib_uverbs_buffer_desc *desc,
+				 int access)
+{
+	return ERR_PTR(-EOPNOTSUPP);
+}
+
 static inline struct ib_umem *ib_umem_get_va(struct ib_device *device,
 					     unsigned long addr, size_t size,
 					     int access)
@@ -212,6 +247,17 @@ ib_umem_get_attr_or_va(struct ib_device *device,
 {
 	return ERR_PTR(-EOPNOTSUPP);
 }
+
+static inline struct ib_umem *
+ib_umem_get_attr_or_va_with_dma_device(struct ib_device *device,
+				       struct device *dma_device,
+				       const struct uverbs_attr_bundle *attrs,
+				       u16 attr_id, u64 addr, size_t size,
+				       int access)
+{
+	return ERR_PTR(-EOPNOTSUPP);
+}
+
 static inline struct ib_umem *
 ib_umem_get_cq_buf(struct ib_device *device,
 		   const struct uverbs_attr_bundle *attrs, size_t size,
@@ -226,6 +272,16 @@ ib_umem_get_cq_buf_or_va(struct ib_device *device,
 {
 	return ERR_PTR(-EOPNOTSUPP);
 }
+
+static inline struct ib_umem *
+ib_umem_get_cq_buf_or_va_with_dma_device(struct ib_device *device,
+					 struct device *dma_device,
+					 const struct uverbs_attr_bundle *attrs,
+					 u64 addr, size_t size, int access)
+{
+	return ERR_PTR(-EOPNOTSUPP);
+}
+
 static inline void ib_umem_release(struct ib_umem *umem) { }
 static inline int ib_umem_copy_from(void *dst, struct ib_umem *umem, size_t offset,
 		      		    size_t length) {
@@ -256,6 +312,16 @@ struct ib_umem_dmabuf *ib_umem_dmabuf_get(struct ib_device *device,
 {
 	return ERR_PTR(-EOPNOTSUPP);
 }
+
+static inline struct ib_umem_dmabuf *
+ib_umem_dmabuf_get_with_dma_device(struct device *dma_device,
+				   unsigned long offset, size_t size,
+				   int fd, int access,
+				   const struct dma_buf_attach_ops *ops)
+{
+	return ERR_PTR(-EOPNOTSUPP);
+}
+
 static inline struct ib_umem_dmabuf *
 ib_umem_dmabuf_get_pinned(struct ib_device *device, unsigned long offset,
 			  size_t size, int fd, int access)
@@ -271,13 +337,21 @@ ib_umem_dmabuf_get_pinned_revocable_and_lock(struct ib_device *device,
 	return ERR_PTR(-EOPNOTSUPP);
 }
 
+static inline struct ib_umem_dmabuf *
+ib_umem_dmabuf_get_revocable_and_lock_with_dma_device(struct device *dma_device,
+						      unsigned long offset,
+						      size_t size, int fd,
+						      int access)
+{
+	return ERR_PTR(-EOPNOTSUPP);
+}
+
 static inline void
 ib_umem_dmabuf_set_revoke_locked(struct ib_umem_dmabuf *umem_dmabuf,
 				 void (*revoke)(void *priv), void *priv) {}
 
 static inline struct ib_umem_dmabuf *
-ib_umem_dmabuf_get_pinned_with_dma_device(struct ib_device *device,
-					  struct device *dma_device,
+ib_umem_dmabuf_get_pinned_with_dma_device(struct device *dma_device,
 					  unsigned long offset, size_t size,
 					  int fd, int access)
 {
@@ -301,4 +375,14 @@ static inline int ib_umem_check_rereg(struct ib_umem *umem, int flags,
 }
 
 #endif /* CONFIG_INFINIBAND_USER_MEM */
+
+static inline struct ib_umem *
+ib_umem_get_va_with_dma_device(struct ib_device *device,
+			       struct device *dma_device, unsigned long addr,
+			       size_t size, int access)
+{
+	return ib_umem_get_attr_or_va_with_dma_device(device, dma_device, NULL,
+						      0, addr, size, access);
+}
+
 #endif /* IB_UMEM_H */

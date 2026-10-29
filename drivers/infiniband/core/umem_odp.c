@@ -58,7 +58,6 @@ static void ib_init_umem_implicit_odp(struct ib_umem_odp *umem_odp)
 static int ib_init_umem_odp(struct ib_umem_odp *umem_odp,
 			    const struct mmu_interval_notifier_ops *ops)
 {
-	struct ib_device *dev = umem_odp->umem.ibdev;
 	size_t page_size = 1UL << umem_odp->page_shift;
 	struct hmm_dma_map *map;
 	unsigned long start;
@@ -93,13 +92,13 @@ static int ib_init_umem_odp(struct ib_umem_odp *umem_odp,
 		return -EINVAL;
 
 	map = &umem_odp->map;
-	if (ib_uses_virt_dma(dev)) {
+	if (ib_uses_virt_dma(umem_odp->umem.dma_device)) {
 		map->pfn_list = kvzalloc_objs(*map->pfn_list, nr_entries,
 					      GFP_KERNEL | __GFP_NOWARN);
 		if (!map->pfn_list)
 			ret = -ENOMEM;
 	} else
-		ret = hmm_dma_map_alloc(dev->dma_device, map,
+		ret = hmm_dma_map_alloc(umem_odp->umem.dma_device, map,
 					(end - start) >> PAGE_SHIFT,
 					1 << umem_odp->page_shift);
 	if (ret)
@@ -114,10 +113,10 @@ static int ib_init_umem_odp(struct ib_umem_odp *umem_odp,
 	return 0;
 
 out_free_map:
-	if (ib_uses_virt_dma(dev))
+	if (ib_uses_virt_dma(umem_odp->umem.dma_device))
 		kvfree(map->pfn_list);
 	else
-		hmm_dma_map_free(dev->dma_device, map);
+		hmm_dma_map_free(umem_odp->umem.dma_device, map);
 	return ret;
 }
 
@@ -134,6 +133,15 @@ out_free_map:
 struct ib_umem_odp *ib_umem_odp_alloc_implicit(struct ib_device *device,
 					       int access)
 {
+	return ib_umem_odp_alloc_implicit_with_dma_device(device->dma_device,
+							  access);
+}
+EXPORT_SYMBOL(ib_umem_odp_alloc_implicit);
+
+struct ib_umem_odp *
+ib_umem_odp_alloc_implicit_with_dma_device(struct device *dma_device,
+					   int access)
+{
 	struct ib_umem *umem;
 	struct ib_umem_odp *umem_odp;
 
@@ -144,7 +152,7 @@ struct ib_umem_odp *ib_umem_odp_alloc_implicit(struct ib_device *device,
 	if (!umem_odp)
 		return ERR_PTR(-ENOMEM);
 	umem = &umem_odp->umem;
-	umem->ibdev = device;
+	umem->dma_device = dma_device;
 	umem->writable = ib_access_writable(access);
 	umem->owning_mm = current->mm;
 	umem_odp->page_shift = PAGE_SHIFT;
@@ -153,7 +161,7 @@ struct ib_umem_odp *ib_umem_odp_alloc_implicit(struct ib_device *device,
 	ib_init_umem_implicit_odp(umem_odp);
 	return umem_odp;
 }
-EXPORT_SYMBOL(ib_umem_odp_alloc_implicit);
+EXPORT_SYMBOL(ib_umem_odp_alloc_implicit_with_dma_device);
 
 /**
  * ib_umem_odp_alloc_child - Allocate a child ODP umem under an implicit
@@ -185,7 +193,7 @@ ib_umem_odp_alloc_child(struct ib_umem_odp *root, unsigned long addr,
 	if (!odp_data)
 		return ERR_PTR(-ENOMEM);
 	umem = &odp_data->umem;
-	umem->ibdev = root->umem.ibdev;
+	umem->dma_device = root->umem.dma_device;
 	umem->length     = size;
 	umem->address    = addr;
 	umem->writable   = root->umem.writable;
@@ -235,6 +243,16 @@ struct ib_umem_odp *ib_umem_odp_get(struct ib_device *device,
 				    unsigned long addr, size_t size, int access,
 				    const struct mmu_interval_notifier_ops *ops)
 {
+	return ib_umem_odp_get_with_dma_device(device->dma_device, addr, size,
+					       access, ops);
+}
+EXPORT_SYMBOL(ib_umem_odp_get);
+
+struct ib_umem_odp *
+ib_umem_odp_get_with_dma_device(struct device *dma_device, unsigned long addr,
+				size_t size, int access,
+				const struct mmu_interval_notifier_ops *ops)
+{
 	struct ib_umem_odp *umem_odp;
 	int ret;
 
@@ -245,7 +263,7 @@ struct ib_umem_odp *ib_umem_odp_get(struct ib_device *device,
 	if (!umem_odp)
 		return ERR_PTR(-ENOMEM);
 
-	umem_odp->umem.ibdev = device;
+	umem_odp->umem.dma_device = dma_device;
 	umem_odp->umem.length = size;
 	umem_odp->umem.address = addr;
 	umem_odp->umem.writable = ib_access_writable(access);
@@ -269,12 +287,10 @@ err_put_pid:
 	kfree(umem_odp);
 	return ERR_PTR(ret);
 }
-EXPORT_SYMBOL(ib_umem_odp_get);
+EXPORT_SYMBOL(ib_umem_odp_get_with_dma_device);
 
 static void ib_umem_odp_free(struct ib_umem_odp *umem_odp)
 {
-	struct ib_device *dev = umem_odp->umem.ibdev;
-
 	/*
 	 * Ensure that no more pages are mapped in the umem.
 	 *
@@ -286,10 +302,10 @@ static void ib_umem_odp_free(struct ib_umem_odp *umem_odp)
 				    ib_umem_end(umem_odp));
 	mutex_unlock(&umem_odp->umem_mutex);
 	mmu_interval_notifier_remove(&umem_odp->notifier);
-	if (ib_uses_virt_dma(dev))
+	if (ib_uses_virt_dma(umem_odp->umem.dma_device))
 		kvfree(umem_odp->map.pfn_list);
 	else
-		hmm_dma_map_free(dev->dma_device, &umem_odp->map);
+		hmm_dma_map_free(umem_odp->umem.dma_device, &umem_odp->map);
 }
 
 void ib_umem_odp_release(struct ib_umem_odp *umem_odp)
@@ -400,9 +416,8 @@ retry:
 		 */
 		if (hmm_order + PAGE_SHIFT < page_shift) {
 			ret = -EINVAL;
-			ibdev_dbg(umem_odp->umem.ibdev,
-				  "%s: un-expected hmm_order %u, page_shift %u\n",
-				  __func__, hmm_order, page_shift);
+			pr_debug("%s: un-expected hmm_order %u, page_shift %u\n",
+				 __func__, hmm_order, page_shift);
 			break;
 		}
 	}
@@ -424,7 +439,7 @@ EXPORT_SYMBOL(ib_umem_odp_map_dma_and_lock);
 void ib_umem_odp_unmap_dma_pages(struct ib_umem_odp *umem_odp, u64 virt,
 				 u64 bound)
 {
-	struct ib_device *dev = umem_odp->umem.ibdev;
+	struct device *dma_device = umem_odp->umem.dma_device;
 	u64 addr;
 
 	lockdep_assert_held(&umem_odp->umem_mutex);
@@ -436,7 +451,7 @@ void ib_umem_odp_unmap_dma_pages(struct ib_umem_odp *umem_odp, u64 virt,
 		size_t idx = offset >> umem_odp->page_shift;
 		unsigned long pfn = umem_odp->map.pfn_list[idx];
 
-		if (!hmm_dma_unmap_pfn(dev->dma_device, &umem_odp->map, idx))
+		if (!hmm_dma_unmap_pfn(dma_device, &umem_odp->map, idx))
 			goto clear;
 
 		if (pfn & HMM_PFN_WRITE) {

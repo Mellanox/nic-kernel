@@ -1066,9 +1066,8 @@ reg_user_mr_dmabuf(struct ib_pd *pd, struct device *dma_device,
 				access_flags, &mlx5_ib_dmabuf_attach_ops);
 		}
 	} else if (dma_device)
-		umem_dmabuf = ib_umem_dmabuf_get_pinned_with_dma_device(&dev->ib_dev,
-				dma_device, offset, length,
-				fd, access_flags);
+		umem_dmabuf = ib_umem_dmabuf_get_pinned_with_dma_device(
+				dma_device, offset, length, fd, access_flags);
 	else
 		umem_dmabuf = ib_umem_dmabuf_get_pinned(
 			&dev->ib_dev, offset, length, fd, access_flags);
