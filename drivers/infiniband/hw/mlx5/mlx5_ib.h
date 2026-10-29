@@ -1118,6 +1118,7 @@ struct mlx5r_gvmi_flow_db {
 struct mlx5r_gvmi {
 	struct mlx5_ib_dev	*dev;
 	struct mlx5_core_dev	*mdev;
+	struct device		*dma_device;
 	struct umr_common	umrc;
 	struct mlx5_sq_bfreg	bfreg;
 	struct mlx5_sq_bfreg	fp_bfreg;
@@ -1130,6 +1131,7 @@ struct mlx5r_gvmi {
 	struct notifier_block	qp_events;
 	struct notifier_block	srq_events;
 	struct notifier_block	delay_drop_events;
+	struct notifier_block	data_direct_nb;
 	struct mlx5_qp_table	qp_table;
 	struct mlx5_srq_table	srq_table;
 	u16			devx_whitelist_uid;
@@ -1181,7 +1183,6 @@ struct mlx5_ib_dev {
 	spinlock_t		reset_flow_resource_lock;
 	struct list_head	qp_list;
 	struct list_head data_direct_mr_list;
-	struct notifier_block data_direct_nb;
 	/* Array with num_ports elements */
 	struct mlx5_ib_port	*port;
 	struct mlx5_ib_delay_drop	delay_drop;
@@ -1551,7 +1552,7 @@ int mlx5_ib_destroy_rwq_ind_table(struct ib_rwq_ind_table *wq_ind_table);
 struct ib_mr *mlx5_ib_reg_dm_mr(struct ib_pd *pd, struct ib_dm *dm,
 				struct ib_dm_mr_attr *attr,
 				struct uverbs_attr_bundle *attrs);
-void mlx5_ib_revoke_data_direct_mrs(struct mlx5_ib_dev *dev);
+void mlx5_ib_revoke_data_direct_mrs(struct mlx5r_gvmi *gvmi);
 
 #ifdef CONFIG_INFINIBAND_ON_DEMAND_PAGING
 int mlx5_ib_odp_init_one(struct mlx5_ib_dev *ibdev);

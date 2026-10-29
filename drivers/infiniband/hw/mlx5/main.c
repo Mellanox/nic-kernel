@@ -4201,39 +4201,52 @@ unbind:
 static int mlx5_ib_data_direct_event(struct notifier_block *nb,
 				     unsigned long action, void *data)
 {
-	struct mlx5_ib_dev *dev =
-		container_of(nb, struct mlx5_ib_dev, data_direct_nb);
+	struct mlx5r_gvmi *gvmi =
+		container_of(nb, struct mlx5r_gvmi, data_direct_nb);
+	struct mlx5_ib_dev *dev = gvmi->dev;
 
 	if (action != MLX5_DATA_DIRECT_UNBIND)
 		return NOTIFY_DONE;
 
 	mutex_lock(&dev->data_direct_lock);
-	mlx5_ib_revoke_data_direct_mrs(dev);
+	mlx5_ib_revoke_data_direct_mrs(gvmi);
 	mutex_unlock(&dev->data_direct_lock);
 
 	return NOTIFY_OK;
 }
 
-static int mlx5_ib_data_direct_init(struct mlx5_ib_dev *dev)
-{
-	int ret;
-
-	if (!mlx5_data_direct_supported(dev->mdev))
-		return 0;
-
-	INIT_LIST_HEAD(&dev->data_direct_mr_list);
-	dev->data_direct_nb.notifier_call = mlx5_ib_data_direct_event;
-	ret = mlx5_data_direct_register(dev->mdev, &dev->data_direct_nb);
-
-	return ret;
-}
-
 static void mlx5_ib_data_direct_cleanup(struct mlx5_ib_dev *dev)
 {
-	if (!mlx5_data_direct_supported(dev->mdev))
-		return;
+	struct mlx5r_gvmi *gvmi;
+	int i;
 
-	mlx5_data_direct_unregister(dev->mdev, &dev->data_direct_nb);
+	mlx5r_for_each_gvmi(dev, gvmi, i)
+		if (gvmi->data_direct_nb.notifier_call)
+			mlx5_data_direct_unregister(gvmi->mdev,
+						    &gvmi->data_direct_nb);
+}
+
+static int mlx5_ib_data_direct_init(struct mlx5_ib_dev *dev)
+{
+	struct mlx5r_gvmi *gvmi;
+	int ret, i;
+
+	INIT_LIST_HEAD(&dev->data_direct_mr_list);
+	mlx5r_for_each_gvmi(dev, gvmi, i) {
+		if (!mlx5_data_direct_supported(gvmi->mdev))
+			continue;
+
+		gvmi->data_direct_nb.notifier_call = mlx5_ib_data_direct_event;
+		ret = mlx5_data_direct_register(gvmi->mdev,
+						&gvmi->data_direct_nb);
+		if (ret) {
+			gvmi->data_direct_nb.notifier_call = NULL;
+			mlx5_ib_data_direct_cleanup(dev);
+			return ret;
+		}
+	}
+
+	return 0;
 }
 
 static int mlx5_ib_init_multiport_master(struct mlx5_ib_dev *dev)
@@ -5392,6 +5405,7 @@ void mlx5r_init_single_gvmi(struct mlx5_ib_dev *dev,
 {
 	dev->gvmi[0].dev = dev;
 	dev->gvmi[0].mdev = mdev;
+	dev->gvmi[0].dma_device = &mdev->pdev->dev;
 	dev->num_gvmis = 1;
 }
 

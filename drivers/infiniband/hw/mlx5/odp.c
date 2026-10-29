@@ -617,7 +617,9 @@ struct mlx5_ib_mr *mlx5_ib_alloc_implicit_mr(struct mlx5_ib_pd *pd,
 				    mlx5_imr_mtt_entries * PAGE_SIZE))
 		return ERR_PTR(-EOPNOTSUPP);
 
-	umem_odp = ib_umem_odp_alloc_implicit(&dev->ib_dev, access_flags);
+	umem_odp =
+		ib_umem_odp_alloc_implicit_with_dma_device(pd->gvmi->dma_device,
+							   access_flags);
 	if (IS_ERR(umem_odp))
 		return ERR_CAST(umem_odp);
 
