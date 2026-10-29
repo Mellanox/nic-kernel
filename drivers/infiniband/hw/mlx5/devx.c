@@ -2401,6 +2401,7 @@ static int devx_umem_get(struct mlx5_ib_dev *dev, struct ib_ucontext *ucontext,
 			 struct uverbs_attr_bundle *attrs,
 			 struct devx_umem *obj, u32 access_flags)
 {
+	struct device *dma_device = to_mucontext(ucontext)->gvmi->dma_device;
 	u64 addr;
 	size_t size;
 	int err;
@@ -2422,13 +2423,18 @@ static int devx_umem_get(struct mlx5_ib_dev *dev, struct ib_ucontext *ucontext,
 		if (err)
 			return -EFAULT;
 
-		umem_dmabuf = ib_umem_dmabuf_get_pinned(
-			&dev->ib_dev, addr, size, dmabuf_fd, access_flags);
+		umem_dmabuf =
+			ib_umem_dmabuf_get_pinned_with_dma_device(dma_device,
+								  addr, size,
+								  dmabuf_fd,
+								  access_flags);
 		if (IS_ERR(umem_dmabuf))
 			return PTR_ERR(umem_dmabuf);
 		obj->umem = &umem_dmabuf->umem;
 	} else {
-		obj->umem = ib_umem_get_va(&dev->ib_dev, addr, size, access_flags);
+		obj->umem = ib_umem_get_va_with_dma_device(&dev->ib_dev,
+							   dma_device, addr,
+							   size, access_flags);
 		if (IS_ERR(obj->umem))
 			return PTR_ERR(obj->umem);
 	}

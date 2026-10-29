@@ -966,10 +966,9 @@ static int create_cq_user(struct mlx5_ib_dev *dev, struct ib_udata *udata,
 			       &buf_size))
 		return -EINVAL;
 
-	cq->buf.umem = ib_umem_get_cq_buf_or_va(&dev->ib_dev, attrs,
-						ucmd.buf_addr,
-						buf_size,
-						IB_ACCESS_LOCAL_WRITE);
+	cq->buf.umem = ib_umem_get_cq_buf_or_va_with_dma_device(&dev->ib_dev,
+			cq->gvmi->dma_device, attrs, ucmd.buf_addr, buf_size,
+			IB_ACCESS_LOCAL_WRITE);
 	if (IS_ERR(cq->buf.umem))
 		return PTR_ERR(cq->buf.umem);
 
@@ -1504,9 +1503,9 @@ static int resize_user(struct mlx5_ib_dev *dev, struct mlx5_ib_cq *cq,
 	if (ucmd.cqe_size && SIZE_MAX / ucmd.cqe_size <= entries - 1)
 		return -EINVAL;
 
-	umem = ib_umem_get_cq_buf_or_va(&dev->ib_dev, NULL, ucmd.buf_addr,
-					(size_t)ucmd.cqe_size * entries,
-					IB_ACCESS_LOCAL_WRITE);
+	umem = ib_umem_get_cq_buf_or_va_with_dma_device(&dev->ib_dev,
+			cq->gvmi->dma_device, NULL, ucmd.buf_addr,
+			(size_t)ucmd.cqe_size * entries, IB_ACCESS_LOCAL_WRITE);
 	if (IS_ERR(umem)) {
 		err = PTR_ERR(umem);
 		return err;

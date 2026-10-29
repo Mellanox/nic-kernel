@@ -609,7 +609,7 @@ static struct mlx5_ib_mr *reg_create(struct ib_pd *pd, struct ib_umem *umem,
 				      populate ? pd : mr->gvmi->umrc.pd);
 	/* In case a data direct flow, overwrite the pdn field by its internal kernel PD */
 	if (umem->is_dmabuf && ksm_mode)
-		MLX5_SET(mkc, mkc, pd, dev->mdev->data_direct->pdn);
+		MLX5_SET(mkc, mkc, pd, mdev->data_direct->pdn);
 
 	MLX5_SET(mkc, mkc, free, !populate);
 	MLX5_SET(mkc, mkc, access_mode_1_0, access_mode);
@@ -853,8 +853,9 @@ static struct ib_mr *create_user_odp_mr(struct ib_pd *pd, u64 start, u64 length,
 	if (!mlx5r_umr_can_load_pas(pd_to_mdev(pd), length))
 		return ERR_PTR(-EINVAL);
 
-	odp = ib_umem_odp_get(&dev->ib_dev, start, length, access_flags,
-			      &mlx5_mn_ops);
+	odp = ib_umem_odp_get_with_dma_device(to_mpd(pd)->gvmi->dma_device,
+					      start, length, access_flags,
+					      &mlx5_mn_ops);
 	if (IS_ERR(odp))
 		return ERR_CAST(odp);
 
@@ -910,7 +911,9 @@ struct ib_mr *mlx5_ib_reg_user_mr(struct ib_pd *pd, u64 start, u64 length,
 	if (access_flags & IB_ACCESS_ON_DEMAND)
 		return create_user_odp_mr(pd, start, length, iova, access_flags,
 					  udata);
-	umem = ib_umem_get_va(&dev->ib_dev, start, length, access_flags);
+	umem = ib_umem_get_va_with_dma_device(&dev->ib_dev,
+					      to_mpd(pd)->gvmi->dma_device,
+					      start, length, access_flags);
 	if (IS_ERR(umem))
 		return ERR_CAST(umem);
 	return create_real_mr(pd, umem, iova, access_flags, dmah);
@@ -997,11 +1000,10 @@ int mlx5_ib_dmabuf_mr_update_pas(struct mlx5_ib_mr *mr, u32 pdn, u32 flags)
 static int mlx5_ib_init_dmabuf_mr_locked(struct mlx5_ib_mr *mr,
 					 struct ib_pd *pd)
 {
-	struct mlx5_ib_dev *dev = mr_to_dev(mr);
 	u32 pdn;
 
 	if (mr->data_direct)
-		pdn = dev->mdev->data_direct->pdn;
+		pdn = mr_to_mdev(mr)->data_direct->pdn;
 	else
 		pdn = to_mpd(pd)->pdn;
 
@@ -1068,9 +1070,13 @@ reg_user_mr_dmabuf(struct ib_pd *pd, struct device *dma_device,
 	if (err)
 		return ERR_PTR(err);
 
+	if (!dma_device)
+		dma_device = to_mpd(pd)->gvmi->dma_device;
+
 	if (!pinned_mode) {
-		umem_dmabuf = ib_umem_dmabuf_get_pinned_revocable_and_lock(
-				&dev->ib_dev, offset, length, fd, access_flags);
+		umem_dmabuf =
+			ib_umem_dmabuf_get_revocable_and_lock_with_dma_device(
+				dma_device, offset, length, fd, access_flags);
 		if (!IS_ERR(umem_dmabuf)) {
 			revocable_and_pinned = true;
 		} else {
@@ -1080,16 +1086,14 @@ reg_user_mr_dmabuf(struct ib_pd *pd, struct device *dma_device,
 					   umem_dmabuf);
 				return ERR_CAST(umem_dmabuf);
 			}
-			umem_dmabuf = ib_umem_dmabuf_get(
-				&dev->ib_dev, offset, length, fd,
-				access_flags, &mlx5_ib_dmabuf_attach_ops);
+			umem_dmabuf = ib_umem_dmabuf_get_with_dma_device(
+				dma_device, offset, length, fd, access_flags,
+				&mlx5_ib_dmabuf_attach_ops);
 		}
-	} else if (dma_device)
+	} else {
 		umem_dmabuf = ib_umem_dmabuf_get_pinned_with_dma_device(
 				dma_device, offset, length, fd, access_flags);
-	else
-		umem_dmabuf = ib_umem_dmabuf_get_pinned(
-			&dev->ib_dev, offset, length, fd, access_flags);
+	}
 
 	if (IS_ERR(umem_dmabuf)) {
 		mlx5_ib_dbg(dev, "umem_dmabuf get failed (%pe)\n", umem_dmabuf);
@@ -1165,6 +1169,7 @@ reg_user_mr_dmabuf_by_data_direct(struct ib_pd *pd, u64 offset,
 {
 	struct mlx5_ib_dev *dev = to_dev(pd->device);
 	struct mlx5_data_direct_dev *data_direct_dev;
+	struct mlx5_core_dev *mdev = pd_to_mdev(pd);
 	struct ib_mr *crossing_mr;
 	struct ib_mr *crossed_mr;
 	int ret = 0;
@@ -1174,7 +1179,7 @@ reg_user_mr_dmabuf_by_data_direct(struct ib_pd *pd, u64 offset,
 		return ERR_PTR(-EOPNOTSUPP);
 
 	mutex_lock(&dev->data_direct_lock);
-	data_direct_dev = mlx5_data_direct_get_dev(dev->mdev->data_direct);
+	data_direct_dev = mlx5_data_direct_get_dev(mdev->data_direct);
 	if (!data_direct_dev) {
 		ret = -EINVAL;
 		goto end;
@@ -1183,7 +1188,7 @@ reg_user_mr_dmabuf_by_data_direct(struct ib_pd *pd, u64 offset,
 	/* If no device's 'data direct mkey' with RO flags exists
 	 * mask it out accordingly.
 	 */
-	if (!dev->mdev->data_direct->mkey_ro_valid)
+	if (!mdev->data_direct->mkey_ro_valid)
 		access_flags &= ~IB_ACCESS_RELAXED_ORDERING;
 	crossed_mr = reg_user_mr_dmabuf(pd, &data_direct_dev->pdev->dev,
 					offset, length, virt_addr, fd,
@@ -1442,8 +1447,9 @@ struct ib_mr *mlx5_ib_rereg_user_mr(struct ib_mr *ib_mr, int flags, u64 start,
 		struct ib_umem *new_umem;
 		unsigned long page_size;
 
-		new_umem = ib_umem_get_va(&dev->ib_dev, start, length,
-					  new_access_flags);
+		new_umem = ib_umem_get_va_with_dma_device(&dev->ib_dev,
+				to_mpd(new_pd)->gvmi->dma_device, start, length,
+				new_access_flags);
 		if (IS_ERR(new_umem))
 			return ERR_CAST(new_umem);
 
@@ -1536,13 +1542,16 @@ static int mlx5_ib_revoke_data_direct_mr(struct mlx5_ib_mr *mr)
 	return 0;
 }
 
-void mlx5_ib_revoke_data_direct_mrs(struct mlx5_ib_dev *dev)
+void mlx5_ib_revoke_data_direct_mrs(struct mlx5r_gvmi *gvmi)
 {
+	struct mlx5_ib_dev *dev = gvmi->dev;
 	struct mlx5_ib_mr *mr, *next;
 
 	lockdep_assert_held(&dev->data_direct_lock);
 
 	list_for_each_entry_safe(mr, next, &dev->data_direct_mr_list, dd_node) {
+		if (mr->gvmi != gvmi)
+			continue;
 		list_del(&mr->dd_node);
 		mlx5_ib_revoke_data_direct_mr(mr);
 	}

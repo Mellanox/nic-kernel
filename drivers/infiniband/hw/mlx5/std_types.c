@@ -220,7 +220,8 @@ static int UVERBS_HANDLER(MLX5_IB_METHOD_GET_DATA_DIRECT_SYSFS_PATH)(
 		return PTR_ERR(c);
 	dev = to_dev(c->ibucontext.device);
 	mutex_lock(&dev->data_direct_lock);
-	data_direct_dev = mlx5_data_direct_get_dev(dev->mdev->data_direct);
+	data_direct_dev =
+		mlx5_data_direct_get_dev(uctx_to_mdev(c)->data_direct);
 	if (!data_direct_dev) {
 		ret = -ENODEV;
 		goto end;
