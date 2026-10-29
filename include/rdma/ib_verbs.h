@@ -4373,9 +4373,9 @@ void ib_cq_pool_put(struct ib_cq *cq, unsigned int nr_cqe);
  * NULL. This causes the ib_dma* helpers to just stash the kernel virtual
  * address into the dma address.
  */
-static inline bool ib_uses_virt_dma(struct ib_device *dev)
+static inline bool ib_uses_virt_dma(struct device *dma_device)
 {
-	return IS_ENABLED(CONFIG_INFINIBAND_VIRT_DMA) && !dev->dma_device;
+	return IS_ENABLED(CONFIG_INFINIBAND_VIRT_DMA) && !dma_device;
 }
 
 /*
@@ -4383,7 +4383,7 @@ static inline bool ib_uses_virt_dma(struct ib_device *dev)
  */
 static inline bool ib_dma_pci_p2p_dma_supported(struct ib_device *dev)
 {
-	if (ib_uses_virt_dma(dev))
+	if (ib_uses_virt_dma(dev->dma_device))
 		return false;
 
 	return dma_pci_p2pdma_supported(dev->dma_device);
@@ -4421,7 +4421,7 @@ static inline struct page *ib_virt_dma_to_page(u64 dma_addr)
  */
 static inline int ib_dma_mapping_error(struct ib_device *dev, u64 dma_addr)
 {
-	if (ib_uses_virt_dma(dev))
+	if (ib_uses_virt_dma(dev->dma_device))
 		return 0;
 	return dma_mapping_error(dev->dma_device, dma_addr);
 }
@@ -4437,7 +4437,7 @@ static inline u64 ib_dma_map_single(struct ib_device *dev,
 				    void *cpu_addr, size_t size,
 				    enum dma_data_direction direction)
 {
-	if (ib_uses_virt_dma(dev))
+	if (ib_uses_virt_dma(dev->dma_device))
 		return (uintptr_t)cpu_addr;
 	return dma_map_single(dev->dma_device, cpu_addr, size, direction);
 }
@@ -4453,7 +4453,7 @@ static inline void ib_dma_unmap_single(struct ib_device *dev,
 				       u64 addr, size_t size,
 				       enum dma_data_direction direction)
 {
-	if (!ib_uses_virt_dma(dev))
+	if (!ib_uses_virt_dma(dev->dma_device))
 		dma_unmap_single(dev->dma_device, addr, size, direction);
 }
 
@@ -4471,7 +4471,7 @@ static inline u64 ib_dma_map_page(struct ib_device *dev,
 				  size_t size,
 					 enum dma_data_direction direction)
 {
-	if (ib_uses_virt_dma(dev))
+	if (ib_uses_virt_dma(dev->dma_device))
 		return (uintptr_t)(page_address(page) + offset);
 	return dma_map_page(dev->dma_device, page, offset, size, direction);
 }
@@ -4487,7 +4487,7 @@ static inline void ib_dma_unmap_page(struct ib_device *dev,
 				     u64 addr, size_t size,
 				     enum dma_data_direction direction)
 {
-	if (!ib_uses_virt_dma(dev))
+	if (!ib_uses_virt_dma(dev->dma_device))
 		dma_unmap_page(dev->dma_device, addr, size, direction);
 }
 
@@ -4508,7 +4508,7 @@ static inline u64 ib_dma_map_bvec(struct ib_device *dev,
 				  struct bio_vec *bvec,
 				  enum dma_data_direction direction)
 {
-	if (ib_uses_virt_dma(dev))
+	if (ib_uses_virt_dma(dev->dma_device))
 		return (uintptr_t)bvec_virt(bvec);
 	return dma_map_phys(dev->dma_device, bvec_phys(bvec),
 			    bvec->bv_len, direction, 0);
@@ -4528,7 +4528,7 @@ static inline void ib_dma_unmap_bvec(struct ib_device *dev,
 				     u64 addr, size_t size,
 				     enum dma_data_direction direction)
 {
-	if (!ib_uses_virt_dma(dev))
+	if (!ib_uses_virt_dma(dev->dma_device))
 		dma_unmap_phys(dev->dma_device, addr, size, direction, 0);
 }
 
@@ -4538,7 +4538,7 @@ static inline int ib_dma_map_sg_attrs(struct ib_device *dev,
 				      enum dma_data_direction direction,
 				      unsigned long dma_attrs)
 {
-	if (ib_uses_virt_dma(dev))
+	if (ib_uses_virt_dma(dev->dma_device))
 		return ib_dma_virt_map_sg(dev, sg, nents);
 	return dma_map_sg_attrs(dev->dma_device, sg, nents, direction,
 				dma_attrs);
@@ -4549,7 +4549,7 @@ static inline void ib_dma_unmap_sg_attrs(struct ib_device *dev,
 					 enum dma_data_direction direction,
 					 unsigned long dma_attrs)
 {
-	if (!ib_uses_virt_dma(dev))
+	if (!ib_uses_virt_dma(dev->dma_device))
 		dma_unmap_sg_attrs(dev->dma_device, sg, nents, direction,
 				   dma_attrs);
 }
@@ -4568,7 +4568,7 @@ static inline int ib_dma_map_sgtable_attrs(struct ib_device *dev,
 {
 	int nents;
 
-	if (ib_uses_virt_dma(dev)) {
+	if (ib_uses_virt_dma(dev->dma_device)) {
 		nents = ib_dma_virt_map_sg(dev, sgt->sgl, sgt->orig_nents);
 		if (!nents)
 			return -EIO;
@@ -4583,7 +4583,7 @@ static inline void ib_dma_unmap_sgtable_attrs(struct ib_device *dev,
 					      enum dma_data_direction direction,
 					      unsigned long dma_attrs)
 {
-	if (!ib_uses_virt_dma(dev))
+	if (!ib_uses_virt_dma(dev->dma_device))
 		dma_unmap_sgtable(dev->dma_device, sgt, direction, dma_attrs);
 }
 
@@ -4623,7 +4623,7 @@ static inline void ib_dma_unmap_sg(struct ib_device *dev,
  */
 static inline unsigned int ib_dma_max_seg_size(struct ib_device *dev)
 {
-	if (ib_uses_virt_dma(dev))
+	if (ib_uses_virt_dma(dev->dma_device))
 		return UINT_MAX;
 	return dma_get_max_seg_size(dev->dma_device);
 }
@@ -4640,7 +4640,7 @@ static inline void ib_dma_sync_single_for_cpu(struct ib_device *dev,
 					      size_t size,
 					      enum dma_data_direction dir)
 {
-	if (!ib_uses_virt_dma(dev))
+	if (!ib_uses_virt_dma(dev->dma_device))
 		dma_sync_single_for_cpu(dev->dma_device, addr, size, dir);
 }
 
@@ -4656,7 +4656,7 @@ static inline void ib_dma_sync_single_for_device(struct ib_device *dev,
 						 size_t size,
 						 enum dma_data_direction dir)
 {
-	if (!ib_uses_virt_dma(dev))
+	if (!ib_uses_virt_dma(dev->dma_device))
 		dma_sync_single_for_device(dev->dma_device, addr, size, dir);
 }
 
