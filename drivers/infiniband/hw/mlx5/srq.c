@@ -71,9 +71,10 @@ static int create_srq_user(struct ib_pd *pd, struct mlx5_ib_srq *srq,
 
 	srq->wq_sig = !!(ucmd.flags & MLX5_SRQ_FLAG_SIGNATURE);
 
-	srq->umem = ib_umem_get_attr_or_va(pd->device, attrs,
-					   UVERBS_ATTR_CREATE_SRQ_BUF_UMEM,
-					   ucmd.buf_addr, buf_size, 0);
+	srq->umem = ib_umem_get_attr_or_va_with_dma_device(pd->device,
+			to_mpd(pd)->gvmi->dma_device, attrs,
+			UVERBS_ATTR_CREATE_SRQ_BUF_UMEM, ucmd.buf_addr,
+			buf_size, 0);
 	if (IS_ERR(srq->umem)) {
 		mlx5_ib_dbg(dev, "failed umem get, size %d\n", buf_size);
 		err = PTR_ERR(srq->umem);
