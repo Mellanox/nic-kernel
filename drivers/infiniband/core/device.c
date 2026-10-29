@@ -3112,7 +3112,7 @@ int ib_del_sub_device_and_put(struct ib_device *sub)
 }
 
 #ifdef CONFIG_INFINIBAND_VIRT_DMA
-int ib_dma_virt_map_sg(struct ib_device *dev, struct scatterlist *sg, int nents)
+int ib_dma_virt_map_sg(struct scatterlist *sg, int nents)
 {
 	struct scatterlist *s;
 	int i;

@@ -64,9 +64,10 @@ static inline size_t ib_umem_odp_num_pages(struct ib_umem_odp *umem_odp)
 #ifdef CONFIG_INFINIBAND_ON_DEMAND_PAGING
 
 struct ib_umem_odp *
-ib_umem_odp_get(struct ib_device *device, unsigned long addr, size_t size,
-		int access, const struct mmu_interval_notifier_ops *ops);
-struct ib_umem_odp *ib_umem_odp_alloc_implicit(struct ib_device *device,
+ib_umem_odp_get_with_dma_device(struct device *dma_device, unsigned long addr,
+				size_t size, int access,
+				const struct mmu_interval_notifier_ops *ops);
+struct ib_umem_odp *ib_umem_odp_alloc_implicit(struct device *dma_device,
 					       int access);
 struct ib_umem_odp *
 ib_umem_odp_alloc_child(struct ib_umem_odp *root_umem, unsigned long addr,
@@ -83,8 +84,9 @@ void ib_umem_odp_unmap_dma_pages(struct ib_umem_odp *umem_odp, u64 start_offset,
 #else /* CONFIG_INFINIBAND_ON_DEMAND_PAGING */
 
 static inline struct ib_umem_odp *
-ib_umem_odp_get(struct ib_device *device, unsigned long addr, size_t size,
-		int access, const struct mmu_interval_notifier_ops *ops)
+ib_umem_odp_get_with_dma_device(struct device *dma_device, unsigned long addr,
+				size_t size, int access,
+				const struct mmu_interval_notifier_ops *ops)
 {
 	return ERR_PTR(-EINVAL);
 }
@@ -92,5 +94,13 @@ ib_umem_odp_get(struct ib_device *device, unsigned long addr, size_t size,
 static inline void ib_umem_odp_release(struct ib_umem_odp *umem_odp) {}
 
 #endif /* CONFIG_INFINIBAND_ON_DEMAND_PAGING */
+
+static inline struct ib_umem_odp *
+ib_umem_odp_get(struct ib_device *device, unsigned long addr, size_t size,
+		int access, const struct mmu_interval_notifier_ops *ops)
+{
+	return ib_umem_odp_get_with_dma_device(device->dma_device, addr, size,
+					       access, ops);
+}
 
 #endif /* IB_UMEM_ODP_H */

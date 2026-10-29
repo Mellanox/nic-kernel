@@ -162,7 +162,7 @@ static int populate_mtt(__be64 *pas, size_t start, size_t nentries,
 	struct ib_umem_odp *odp = to_ib_umem_odp(mr->umem);
 	bool downgrade = flags & MLX5_IB_UPD_XLT_DOWNGRADE;
 	struct pci_p2pdma_map_state p2pdma_state = {};
-	struct ib_device *dev = odp->umem.ibdev;
+	struct device *dma_device = ib_umem_dma_device(&odp->umem);
 	size_t i;
 
 	if (flags & MLX5_IB_UPD_XLT_ZAP)
@@ -177,9 +177,9 @@ static int populate_mtt(__be64 *pas, size_t start, size_t nentries,
 			/* ODP initialization */
 			continue;
 
-		dma_addr = hmm_dma_map_pfn(dev->dma_device, &odp->map,
+		dma_addr = hmm_dma_map_pfn(dma_device, &odp->map,
 					   start + i, &p2pdma_state);
-		if (ib_dma_mapping_error(dev, dma_addr))
+		if (dma_mapping_error(dma_device, dma_addr))
 			return -EFAULT;
 
 		dma_addr |= MLX5_IB_MTT_READ;
@@ -616,7 +616,8 @@ struct mlx5_ib_mr *mlx5_ib_alloc_implicit_mr(struct mlx5_ib_pd *pd,
 				    mlx5_imr_mtt_entries * PAGE_SIZE))
 		return ERR_PTR(-EOPNOTSUPP);
 
-	umem_odp = ib_umem_odp_alloc_implicit(&dev->ib_dev, access_flags);
+	umem_odp = ib_umem_odp_alloc_implicit(dev->ib_dev.dma_device,
+					      access_flags);
 	if (IS_ERR(umem_odp))
 		return ERR_CAST(umem_odp);
 

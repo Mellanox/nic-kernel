@@ -98,7 +98,9 @@ static int mlx5_ib_db_map_user_desc(struct mlx5_ib_ucontext *context,
 		page->desc.length = PAGE_SIZE;
 	}
 
-	umem = ib_umem_get_desc(context->ibucontext.device, &page->desc, 0);
+	umem = ib_umem_get_desc(context->ibucontext.device,
+				context->ibucontext.device->dma_device,
+				&page->desc, 0);
 	if (IS_ERR(umem)) {
 		err = PTR_ERR(umem);
 		kfree(page);
