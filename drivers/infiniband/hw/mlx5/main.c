@@ -2267,6 +2267,27 @@ static bool uctx_rdma_ctrl_is_enabled(u64 enabled_caps)
 	       UCAP_ENABLED(enabled_caps, RDMA_UCAP_MLX5_CTRL_OTHER_VHCA);
 }
 
+static struct mlx5r_gvmi *mlx5r_numa_gvmi(struct mlx5_ib_dev *dev)
+{
+	struct mlx5r_gvmi *gvmi, *nearest = NULL;
+	int node = numa_node_id();
+	int dist, min_dist = INT_MAX;
+	int i;
+
+	if (!mlx5r_sd_active(dev))
+		return &dev->gvmi[0];
+
+	mlx5r_for_each_gvmi(dev, gvmi, i) {
+		dist = node_distance(node, dev_to_node(gvmi->mdev->device));
+		if (dist < min_dist) {
+			min_dist = dist;
+			nearest = gvmi;
+		}
+	}
+
+	return nearest;
+}
+
 static int mlx5_ib_alloc_ucontext(struct ib_ucontext *uctx,
 				  struct ib_udata *udata)
 {
@@ -2287,7 +2308,7 @@ static int mlx5_ib_alloc_ucontext(struct ib_ucontext *uctx,
 	if (!dev->ib_active)
 		return -EAGAIN;
 
-	context->gvmi = &dev->gvmi[0];
+	context->gvmi = mlx5r_numa_gvmi(dev);
 	mdev = uctx_to_mdev(context);
 
 	if (udata->inlen == sizeof(struct mlx5_ib_alloc_ucontext_req))
@@ -4050,12 +4071,15 @@ static void mlx5_mdev_netdev_untrack(struct mlx5_ib_dev *dev, u32 port_num)
 
 static int mlx5_enable_eth(struct mlx5_ib_dev *dev)
 {
-	int err;
+	struct mlx5r_gvmi *gvmi;
+	int err, i = 0;
 
 	if (!dev->is_rep && dev->profile != &raw_eth_profile) {
-		err = mlx5_nic_vport_enable_roce(mlx5r_primary_mdev(dev));
-		if (err)
-			return err;
+		mlx5r_for_each_gvmi(dev, gvmi, i) {
+			err = mlx5_nic_vport_enable_roce(gvmi->mdev);
+			if (err)
+				goto err_disable_roce;
+		}
 	}
 
 	err = mlx5_eth_lag_init(dev);
@@ -4065,17 +4089,21 @@ static int mlx5_enable_eth(struct mlx5_ib_dev *dev)
 	return 0;
 
 err_disable_roce:
-	if (!dev->is_rep && dev->profile != &raw_eth_profile)
-		mlx5_nic_vport_disable_roce(mlx5r_primary_mdev(dev));
+	while (--i >= 0)
+		mlx5_nic_vport_disable_roce(dev->gvmi[i].mdev);
 
 	return err;
 }
 
 static void mlx5_disable_eth(struct mlx5_ib_dev *dev)
 {
+	struct mlx5r_gvmi *gvmi;
+	int i;
+
 	mlx5_eth_lag_cleanup(dev);
 	if (!dev->is_rep && dev->profile != &raw_eth_profile)
-		mlx5_nic_vport_disable_roce(mlx5r_primary_mdev(dev));
+		mlx5r_for_each_gvmi(dev, gvmi, i)
+			mlx5_nic_vport_disable_roce(gvmi->mdev);
 }
 
 static int mlx5_ib_rn_get_params(struct ib_device *device, u32 port_num,
@@ -5057,7 +5085,9 @@ static void mlx5_ib_stage_caps_cleanup(struct mlx5_ib_dev *dev)
 static int mlx5_ib_stage_caps_init(struct mlx5_ib_dev *dev)
 {
 	struct mlx5_core_dev *mdev = mlx5r_primary_mdev(dev);
-	int err;
+	struct mlx5r_gvmi *gvmi;
+	bool st = true;
+	int err, i;
 
 	if (MLX5_CAP_GEN(mdev, ipoib_enhanced_offloads) &&
 	    IS_ENABLED(CONFIG_MLX5_CORE_IPOIB))
@@ -5077,7 +5107,10 @@ static int mlx5_ib_stage_caps_init(struct mlx5_ib_dev *dev)
 	    MLX5_GENERAL_OBJ_TYPES_CAP_SW_ICM)
 		ib_set_device_ops(&dev->ib_dev, &mlx5_ib_dev_dm_ops);
 
-	if (mdev->st)
+	/* Steering tags need TPH, which is enabled on each PF separately */
+	mlx5r_for_each_gvmi(dev, gvmi, i)
+		st &= !!gvmi->mdev->st;
+	if (st)
 		ib_set_device_ops(&dev->ib_dev, &mlx5_ib_dev_dmah_ops);
 
 	ib_set_device_ops(&dev->ib_dev, &mlx5_ib_dev_ops);
@@ -5933,6 +5966,49 @@ static void mlx5r_mp_remove(struct auxiliary_device *adev)
 	kfree(mpi);
 }
 
+static void mlx5r_sd_init(struct mlx5_ib_dev *dev)
+{
+	struct mlx5_core_dev *mdev = mlx5r_primary_mdev(dev);
+	struct mlx5_core_dev *peer;
+	int i, j;
+
+	/* The RoCE LAG checks the RoCE state of the PFs of its ports only */
+	if (!IS_ENABLED(CONFIG_MLX5_ESWITCH) || !mlx5_lag_is_roce(mdev) ||
+	    !mlx5_get_roce_state(mdev) || mlx5_core_mp_enabled(mdev) ||
+	    !MLX5_CAP_GEN(mdev, sd_rdma_qpn_split) ||
+	    !MLX5_ESWITCH_MANAGER(mdev) ||
+	    dev_to_node(mdev->device) == NUMA_NO_NODE)
+		return;
+
+	mlx5_lag_for_each_peer_mdev(mdev, peer, i) {
+		if (dev->num_gvmis == MLX5_IB_MAX_GVMIS ||
+		    !mlx5_get_roce_state(peer) ||
+		    mlx5_core_mp_enabled(peer) ||
+		    !MLX5_CAP_GEN(peer, sd_rdma_qpn_split) ||
+		    !MLX5_ESWITCH_MANAGER(peer) ||
+		    dev_to_node(peer->device) == NUMA_NO_NODE)
+			goto single;
+		for (j = 0; j < dev->num_gvmis; j++)
+			if (dev_to_node(dev->gvmi[j].mdev->device) ==
+			    dev_to_node(peer->device))
+				goto single;
+		dev->gvmi[dev->num_gvmis].dev = dev;
+		dev->gvmi[dev->num_gvmis].mdev = peer;
+		dev->gvmi[dev->num_gvmis].dma_device = &peer->pdev->dev;
+		dev->num_gvmis++;
+	}
+
+	if (!mlx5r_sd_active(dev))
+		return;
+
+	dev_info(mdev->device, "Socket-Direct: RDMA enabled on %u PFs\n",
+		 dev->num_gvmis);
+	return;
+
+single:
+	mlx5r_init_single_gvmi(dev, mdev);
+}
+
 static int mlx5r_probe(struct auxiliary_device *adev,
 		       const struct auxiliary_device_id *id)
 {
@@ -5968,6 +6044,7 @@ static int mlx5r_probe(struct auxiliary_device *adev,
 	mlx5r_init_single_gvmi(dev, mdev);
 	dev->num_ports = num_ports;
 	dev->ib_dev.phys_port_cnt = num_ports;
+	mlx5r_sd_init(dev);
 
 	if (ll == IB_LINK_LAYER_ETHERNET && !mlx5_get_roce_state(mdev))
 		profile = &raw_eth_profile;
