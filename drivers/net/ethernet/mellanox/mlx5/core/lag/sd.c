@@ -53,11 +53,10 @@ static void mlx5_lag_sd_activate_shared_fdb(struct mlx5_lag *ldev,
 					    struct mlx5_core_dev *dev)
 {
 	struct mlx5_devcom_comp_dev *sd_devcom = mlx5_sd_get_devcom(dev);
-	struct mlx5_core_dev *primary, *pos;
+	struct mlx5_core_dev *primary;
 	struct lag_fn *fn;
 	u32 group_id;
 	int err;
-	int i;
 
 	if (!sd_devcom)
 		return;
@@ -80,21 +79,6 @@ static void mlx5_lag_sd_activate_shared_fdb(struct mlx5_lag *ldev,
 	if (!mlx5_lag_shared_fdb_supported_filter(ldev, group_id)) {
 		sd_warn(primary, "Shared FDB not supported\n");
 		goto unlock;
-	}
-
-	/* Initialize vport metadata for all group devices. This is deferred
-	 * from esw_offloads_enable() because mlx5_sd_pf_num_get() requires
-	 * the SD group to be ready.
-	 */
-	mlx5_sd_for_each_dev(i, primary, pos) {
-		struct mlx5_eswitch *esw = pos->priv.eswitch;
-
-		err = mlx5_esw_offloads_init_deferred_metadata(esw);
-		if (err) {
-			sd_warn(primary, "Failed to init metadata for %s: %d\n",
-				dev_name(pos->device), err);
-			goto unlock;
-		}
 	}
 
 	err = mlx5_lag_shared_fdb_create(ldev, NULL, 0, group_id);
