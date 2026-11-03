@@ -658,8 +658,8 @@ static void mlx5_fw_fatal_reporter_err_work(struct work_struct *work)
 		mutex_unlock(&dev->intf_state_mutex);
 		return;
 	}
-	mutex_unlock(&dev->intf_state_mutex);
 	enter_error_state(dev, false);
+	mutex_unlock(&dev->intf_state_mutex);
 	if (IS_ERR_OR_NULL(health->fw_fatal_reporter)) {
 		devl_lock(devlink);
 		if (mlx5_health_try_recover(dev))
