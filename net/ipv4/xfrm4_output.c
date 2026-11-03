@@ -14,18 +14,62 @@
 #include <net/xfrm.h>
 #include <net/icmp.h>
 
+static int __xfrm4_output_finish(struct net *net, struct sock *sk,
+				 struct sk_buff *skb)
+{
+	int err = xfrm_output(sk, skb);
+
+	/* ip_do_fragment() stops at any non-zero result. NET_XMIT_CN means
+	 * the fragment was queued, so it is not a failure.
+	 */
+	if (err > 0)
+		err = net_xmit_errno(err);
+
+	return err;
+}
+
 static int __xfrm4_output(struct net *net, struct sock *sk, struct sk_buff *skb)
 {
-#ifdef CONFIG_NETFILTER
 	struct xfrm_state *x = skb_dst(skb)->xfrm;
+	unsigned int mtu;
 
+#ifdef CONFIG_NETFILTER
 	if (!x) {
 		IPCB(skb)->flags |= IPSKB_REROUTED;
 		return dst_output(net, sk, skb);
 	}
 #endif
 
-	return xfrm_output(sk, skb);
+	if (x->props.mode != XFRM_MODE_TUNNEL || skb_is_gso(skb))
+		return xfrm_output(sk, skb);
+
+	/* Sockets that ignore the learned PMTU keep outer fragmentation */
+	if (sk && sk_fullsock(sk) && !ip_sk_use_pmtu(sk))
+		return xfrm_output(sk, skb);
+
+	/* Non-initial fragments carry no ports (RFC 4301 7.1) */
+	if (x->sel.sport_mask || x->sel.dport_mask)
+		return xfrm_output(sk, skb);
+
+	mtu = dst_mtu(skb_dst(skb));
+	if (skb->len <= mtu)
+		return xfrm_output(sk, skb);
+
+	/* Only fragment packets that allow it; DF ones keep the old path */
+	if (ip_hdr(skb)->frag_off & htons(IP_DF))
+		return xfrm_output(sk, skb);
+
+	/* Packets with IPv4 options keep the old path */
+	if (ip_hdr(skb)->ihl != 5)
+		return xfrm_output(sk, skb);
+
+	/* ip_do_fragment() can take the outer route's learned PMTU from the
+	 * xfrm dst, which does not include the ESP overhead.
+	 */
+	if (!IPCB(skb)->frag_max_size || IPCB(skb)->frag_max_size > mtu)
+		IPCB(skb)->frag_max_size = mtu;
+
+	return ip_do_fragment(net, sk, skb, __xfrm4_output_finish);
 }
 
 int xfrm4_output(struct net *net, struct sock *sk, struct sk_buff *skb)
