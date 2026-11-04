@@ -206,7 +206,7 @@ int mlx5e_ktls_init(struct mlx5e_priv *priv)
 	if (!mlx5e_is_ktls_device(priv->mdev))
 		return 0;
 
-	tls = kzalloc_obj(*tls);
+	tls = kzalloc_flex(*tls, num_rx_ctx, priv->netdev->num_rx_queues);
 	if (!tls)
 		return -ENOMEM;
 	tls->mdev = priv->mdev;
