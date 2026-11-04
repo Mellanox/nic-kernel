@@ -704,6 +704,11 @@ the software port.
        data.
      - Acceleration
 
+   * - `tx[i]_tls_drop_bypass_req`
+     - Number of TLS send data that were dropped because they were not marked
+       for encryption, although they do not precede the offload start.
+     - Error
+
    * - `ptp_cq[i]_abort`
      - Number of times a CQE has to be skipped in precision time protocol due to
        a skew between the port timestamp and CQE timestamp being greater than
