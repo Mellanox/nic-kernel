@@ -1196,6 +1196,12 @@ int tls_set_device_offload(struct sock *sk)
 
 	WRITE_ONCE(ctx->tx_conf, TLS_HW);
 	tls_device_attach(ctx, sk, netdev);
+	if (netdev->tlsdev_ops->flags & TLSDEV_F_STICKY_TXQ) {
+		/* Select the queue anew, through ndo_select_queue(). */
+		sk_tx_queue_clear(sk);
+		sock_set_flag(sk, SOCK_STICKY_TXQ);
+	}
+
 	/* following this assignment tls_is_skb_tx_device_offloaded
 	 * will return true and the context might be accessed
 	 * by the netdev's xmit function.
