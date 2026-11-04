@@ -115,6 +115,17 @@ bool mlx5e_poll_tx_cq(struct mlx5e_cq *cq, int napi_budget);
 bool mlx5e_txqsq_drain(struct mlx5e_txqsq *sq);
 void mlx5e_free_txqsq_descs(struct mlx5e_txqsq *sq);
 
+/* True if no skb of the socket other than @skb holds write memory, i.e.
+ * nothing else of it is in flight. An skb can carry the socket without
+ * a charge of its own, e.g. after bpf_sk_assign().
+ */
+static inline bool mlx5e_sk_tx_idle(const struct sk_buff *skb)
+{
+	int skb_charge = is_skb_wmem(skb) ? skb->truesize : 0;
+
+	return sk_wmem_alloc_get(skb->sk) < skb_charge + SKB_TRUESIZE(1);
+}
+
 static inline bool
 mlx5e_skb_fifo_has_room(struct mlx5e_skb_fifo *fifo)
 {
