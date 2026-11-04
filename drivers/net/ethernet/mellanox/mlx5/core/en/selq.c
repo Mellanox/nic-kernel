@@ -9,6 +9,7 @@
 #include "en.h"
 #include "en/ptp.h"
 #include "en/htb.h"
+#include "en_accel/ktls_txrx.h"
 
 struct mlx5e_selq_params {
 	unsigned int num_regular_queues;
@@ -300,6 +301,22 @@ static int mlx5e_select_sticky_queue(struct net_device *dev,
 	return txq_ix;
 }
 
+/* If the connection can't move along, keep the skb on its TX queue. */
+static int mlx5e_fixup_sticky_queue(struct net_device *dev,
+				    struct sk_buff *skb,
+				    struct mlx5e_selq_params *selq, int txq_ix,
+				    bool may_move)
+{
+	int cur;
+
+	cur = mlx5e_ktls_tx_select_txq(dev, skb, txq_ix, may_move);
+	if (cur < 0 || cur >= dev->real_num_tx_queues ||
+	    mlx5e_selq_is_ptp_txq(selq, cur))
+		return txq_ix;
+
+	return cur;
+}
+
 u16 mlx5e_select_queue(struct net_device *dev, struct sk_buff *skb,
 		       struct net_device *sb_dev)
 {
@@ -325,6 +342,7 @@ u16 mlx5e_select_queue(struct net_device *dev, struct sk_buff *skb,
 	txq_ix = may_move ? -1 : mlx5e_select_sticky_queue(dev, skb, selq);
 	if (txq_ix < 0)
 		txq_ix = mlx5e_select_new_queue(dev, skb, selq);
+	txq_ix = mlx5e_fixup_sticky_queue(dev, skb, selq, txq_ix, may_move);
 	/* Cache the final queue, also without a dst. */
 	sk_tx_queue_set(sk, txq_ix);
 
