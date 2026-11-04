@@ -98,6 +98,7 @@ struct mlx5e_ktls_offload_context_tx {
 	u32 tisn;
 	bool ctx_post_pending;
 	unsigned long flags; /* MLX5E_KTLS_TX_* */
+	int txq_ix; /* that it posts on, -1 if none; see mlx5e_ktls_tx_move() */
 	/* control / resync */
 	struct list_head list_node; /* member of the pool */
 	union mlx5e_crypto_info crypto_info;
@@ -510,6 +511,7 @@ int mlx5e_ktls_add_tx(struct net_device *netdev, struct sock *sk,
 
 	priv_tx->ctx_post_pending = true;
 	priv_tx->flags = 0;
+	priv_tx->txq_ix = -1;
 	atomic64_inc(&priv_tx->sw_stats->tx_tls_ctx);
 
 	return 0;
@@ -879,6 +881,64 @@ void mlx5e_ktls_tx_handle_lost(struct mlx5e_txqsq *sq, struct sk_buff *skb)
 	rcu_read_unlock();
 }
 
+/* Move the connection to TX queue @txq_ix if no other skb of its socket
+ * is in flight. Returns the connection's TX queue after the call.
+ */
+static int mlx5e_ktls_tx_move(struct net_device *netdev,
+			      struct mlx5e_ktls_offload_context_tx *priv_tx,
+			      struct sk_buff *skb, int txq_ix)
+{
+	struct netdev_queue *old_txq;
+	int old, cur;
+
+	/* Pairs with smp_store_release() below. */
+	old = smp_load_acquire(&priv_tx->txq_ix);
+	if (old == txq_ix)
+		return old;
+
+	if (old < 0 || old >= netdev->real_num_tx_queues) {
+		cur = cmpxchg(&priv_tx->txq_ix, old, txq_ix);
+		return cur == old ? txq_ix : cur;
+	}
+
+	old_txq = netdev_get_tx_queue(netdev, old);
+	if (!__netif_tx_trylock(old_txq))
+		return old;
+
+	cur = READ_ONCE(priv_tx->txq_ix);
+	if (cur == old && mlx5e_sk_tx_idle(skb)) {
+		/* Publish the state written under the old queue's lock. */
+		smp_store_release(&priv_tx->txq_ix, txq_ix);
+		cur = txq_ix;
+	}
+	__netif_tx_unlock(old_txq);
+
+	return cur;
+}
+
+/* Return the TX queue of the skb's connection, after trying to move it to
+ * @txq_ix if @may_move, or -1 if there is none.
+ */
+int mlx5e_ktls_tx_select_txq(struct net_device *netdev, struct sk_buff *skb,
+			     u16 txq_ix, bool may_move)
+{
+	struct mlx5e_ktls_offload_context_tx *priv_tx;
+	struct tls_context *tls_ctx;
+
+	if (!tls_is_skb_tx_device_offloaded(skb))
+		return -1;
+
+	tls_ctx = tls_get_ctx(skb->sk);
+	if (rcu_dereference_bh(tls_ctx->netdev) != netdev)
+		return -1;
+
+	priv_tx = mlx5e_get_ktls_tx_priv_ctx(tls_ctx);
+	if (!may_move)
+		return READ_ONCE(priv_tx->txq_ix);
+
+	return mlx5e_ktls_tx_move(netdev, priv_tx, skb, txq_ix);
+}
+
 bool mlx5e_ktls_handle_tx_skb(struct net_device *netdev, struct mlx5e_txqsq *sq,
 			      struct sk_buff *skb,
 			      struct mlx5e_accel_tx_tls_state *state)
@@ -908,6 +968,17 @@ bool mlx5e_ktls_handle_tx_skb(struct net_device *netdev, struct mlx5e_txqsq *sq,
 		return true;
 	}
 
+	/* The skb's write memory keeps the connection on this SQ until the
+	 * WQEs posted for it complete. An skb can carry the socket without
+	 * holding any, e.g. after bpf_sk_assign().
+	 */
+	if (unlikely(!is_skb_wmem(skb))) {
+		netdev_warn_once(netdev,
+				 "kTLS TX skb holds no write memory of its socket, dropping\n");
+		dev_kfree_skb_any(skb);
+		return false;
+	}
+
 	mlx5e_tx_mpwqe_ensure_complete(sq);
 
 	tls_ctx = tls_get_ctx(skb->sk);
@@ -920,6 +991,12 @@ bool mlx5e_ktls_handle_tx_skb(struct net_device *netdev, struct mlx5e_txqsq *sq,
 		goto err_out;
 
 	priv_tx = mlx5e_get_ktls_tx_priv_ctx(tls_ctx);
+
+	/* Pairs with smp_store_release() in mlx5e_ktls_tx_move(). */
+	if (unlikely(smp_load_acquire(&priv_tx->txq_ix) != sq->txq_ix) &&
+	    mlx5e_ktls_tx_move(netdev, priv_tx, skb, sq->txq_ix) !=
+	    sq->txq_ix)
+		goto err_move;
 
 	seq = ntohl(tcp_hdr(skb)->seq);
 	ooo = priv_tx->expected_seq != seq;
@@ -964,6 +1041,15 @@ bool mlx5e_ktls_handle_tx_skb(struct net_device *netdev, struct mlx5e_txqsq *sq,
 	stats->tls_encrypted_bytes   += datalen;
 
 	return true;
+
+err_move:
+	/* Nothing was posted for the skb, TCP retransmits it. */
+	stats->tls_drop_txq_move++;
+	netdev_warn_once(netdev,
+			 "kTLS TX connection moved to TX queue %d with packets in flight, dropping\n",
+			 sq->txq_ix);
+	dev_kfree_skb_any(skb);
+	return false;
 
 err_lost:
 	/* Resync params may have moved the TIS state to the dropped skb. */
