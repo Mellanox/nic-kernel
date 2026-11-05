@@ -243,6 +243,8 @@ struct mlx5_ib_anchor {
 	struct mlx5_flow_handle *rule_goto_table;
 	struct mlx5_flow_handle *rule_drop;
 	unsigned int rule_goto_table_ref;
+	struct mlx5_flow_table *sd_goto_ft[MLX5_IB_MAX_GVMIS];
+	u32 sd_alias_id[MLX5_IB_MAX_GVMIS];
 };
 
 struct mlx5_ib_flow_prio {
