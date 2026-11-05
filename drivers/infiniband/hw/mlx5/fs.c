@@ -2861,6 +2861,17 @@ static int steering_anchor_create_ft(struct mlx5_ib_dev *dev,
 
 static void steering_anchor_destroy_ft(struct mlx5_ib_flow_prio *ft_prio)
 {
+	struct mlx5_ib_anchor *anchor = &ft_prio->anchor;
+	int i;
+
+	for (i = 0; i < MLX5_IB_MAX_GVMIS; i++) {
+		if (!anchor->sd_goto_ft[i])
+			continue;
+		mlx5_destroy_dest_alias_ft(anchor->sd_goto_ft[i],
+					   anchor->sd_alias_id[i]);
+		anchor->sd_goto_ft[i] = NULL;
+	}
+
 	if (ft_prio->anchor.ft) {
 		mlx5_destroy_flow_table(ft_prio->anchor.ft);
 		ft_prio->anchor.ft = NULL;
@@ -3011,6 +3022,62 @@ steering_anchor_destroy_rule_goto_table(struct mlx5_ib_flow_prio *ft_prio)
 	}
 }
 
+static int
+steering_anchor_create_sd_goto_ft(struct mlx5_ib_flow_prio *ft_prio,
+				  struct mlx5r_gvmi *gvmi,
+				  enum mlx5_flow_namespace_type ns_type)
+{
+	struct mlx5_flow_table_attr ft_attr = {
+		.uid = MLX5_SHARED_RESOURCE_UID,
+		.level = 1,
+		.max_fte = 1,
+	};
+	struct mlx5_ib_anchor *anchor = &ft_prio->anchor;
+	u8 idx = mlx5r_gvmi_idx(gvmi);
+	struct mlx5_flow_namespace *ns;
+	struct mlx5_flow_table *ft;
+
+	if (anchor->sd_goto_ft[idx])
+		return 0;
+
+	ns = mlx5_get_flow_namespace(gvmi->mdev, ns_type);
+	if (!ns)
+		return -EOPNOTSUPP;
+
+	ft = mlx5_create_dest_alias_ft(ns, &ft_attr, anchor->ft,
+				       &anchor->sd_alias_id[idx]);
+	if (IS_ERR(ft))
+		return PTR_ERR(ft);
+
+	anchor->sd_goto_ft[idx] = ft;
+	return 0;
+}
+
+/*
+ * Firmware opens a table to another vHCA only once, so create the aliases of
+ * the slaves together with the anchor table.
+ */
+static int
+steering_anchor_create_sd_goto_fts(struct mlx5_ib_dev *dev,
+				   struct mlx5_ib_flow_prio *ft_prio,
+				   enum mlx5_flow_namespace_type ns_type)
+{
+	struct mlx5r_gvmi *gvmi;
+	int i, err;
+
+	if (ns_type != MLX5_FLOW_NAMESPACE_BYPASS)
+		return 0;
+
+	mlx5r_for_each_gvmi(dev, gvmi, i) {
+		if (mlx5r_gvmi_is_primary(gvmi))
+			continue;
+		err = steering_anchor_create_sd_goto_ft(ft_prio, gvmi, ns_type);
+		if (err)
+			return err;
+	}
+	return 0;
+}
+
 static int steering_anchor_create_res(struct mlx5_ib_dev *dev,
 				      struct mlx5_ib_flow_prio *ft_prio,
 				      enum mlx5_flow_namespace_type ns_type)
@@ -3020,6 +3087,10 @@ static int steering_anchor_create_res(struct mlx5_ib_dev *dev,
 	err = steering_anchor_create_ft(dev, ft_prio, ns_type);
 	if (err)
 		return err;
+
+	err = steering_anchor_create_sd_goto_fts(dev, ft_prio, ns_type);
+	if (err)
+		goto destroy_ft;
 
 	err = steering_anchor_create_fg_drop(ft_prio);
 	if (err)
@@ -3238,10 +3309,12 @@ static int UVERBS_HANDLER(MLX5_IB_METHOD_STEERING_ANCHOR_CREATE)(
 	struct ib_uobject *uobj = uverbs_attr_get_uobject(
 		attrs, MLX5_IB_ATTR_STEERING_ANCHOR_CREATE_HANDLE);
 	struct mlx5_ib_dev *dev = udata_to_dev(&attrs->driver_udata);
+	struct mlx5r_gvmi *gvmi = to_mucontext(uobj->context)->gvmi;
 	enum mlx5_ib_uapi_flow_table_type ib_uapi_ft_type;
 	enum mlx5_flow_namespace_type ns_type;
 	struct mlx5_ib_steering_anchor *obj;
 	struct mlx5_ib_flow_prio *ft_prio;
+	struct mlx5_flow_table *ft;
 	u16 priority;
 	u32 ft_id;
 	int err;
@@ -3266,6 +3339,10 @@ static int UVERBS_HANDLER(MLX5_IB_METHOD_STEERING_ANCHOR_CREATE)(
 	if (priority > MLX5_IB_FLOW_LAST_PRIO)
 		return -EINVAL;
 
+	if (!mlx5r_gvmi_is_primary(gvmi) &&
+	    ns_type != MLX5_FLOW_NAMESPACE_BYPASS)
+		return -EOPNOTSUPP;
+
 	obj = kzalloc_obj(*obj);
 	if (!obj)
 		return -ENOMEM;
@@ -3288,7 +3365,11 @@ static int UVERBS_HANDLER(MLX5_IB_METHOD_STEERING_ANCHOR_CREATE)(
 
 	ft_prio->anchor.rule_goto_table_ref++;
 
-	ft_id = mlx5_flow_table_id(ft_prio->anchor.ft);
+	ft = ft_prio->anchor.ft;
+	if (!mlx5r_gvmi_is_primary(gvmi))
+		ft = ft_prio->anchor.sd_goto_ft[mlx5r_gvmi_idx(gvmi)];
+
+	ft_id = mlx5_flow_table_id(ft);
 
 	err = uverbs_copy_to(attrs, MLX5_IB_ATTR_STEERING_ANCHOR_FT_ID,
 			     &ft_id, sizeof(ft_id));
