@@ -9,6 +9,7 @@
 #include "esw/bridge.h"
 #include "en_rep.h"
 #include "lag/lag.h"
+#include "lib/sd.h"
 
 #define MLX5_ESW_BRIDGE_UPDATE_INTERVAL 1000
 
@@ -41,14 +42,23 @@ static bool mlx5_esw_bridge_dev_same_hw(struct net_device *dev, struct mlx5_eswi
 static struct net_device *
 mlx5_esw_bridge_lag_rep_get(struct net_device *dev, struct mlx5_eswitch *esw)
 {
+	struct mlx5_core_dev *primary = mlx5_sd_get_primary(esw->dev);
 	struct net_device *lower;
+	struct mlx5e_priv *priv;
 	struct list_head *iter;
+
+	if (!primary)
+		return NULL;
 
 	netdev_for_each_lower_dev(dev, lower, iter) {
 		if (!mlx5e_eswitch_rep(lower))
 			continue;
 
-		if (mlx5_esw_bridge_dev_same_esw(lower, esw))
+		/* The SD devcom lock can't be taken here and the primary may
+		 * be on its way out: compare it, don't dereference it.
+		 */
+		priv = netdev_priv(lower);
+		if (priv->mdev == primary)
 			return lower;
 	}
 
@@ -550,6 +560,12 @@ void mlx5e_rep_bridge_init(struct mlx5_core_dev *mdev)
 	int err;
 
 	rtnl_lock();
+	/* An SD uplink representor may have loaded before its netdev. */
+	if (esw->br_offloads) {
+		rtnl_unlock();
+		return;
+	}
+
 	br_offloads = mlx5_esw_bridge_init(esw);
 	rtnl_unlock();
 	if (IS_ERR(br_offloads)) {
