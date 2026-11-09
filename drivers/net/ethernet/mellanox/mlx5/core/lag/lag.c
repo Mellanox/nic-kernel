@@ -2851,6 +2851,24 @@ bool mlx5_lag_is_sd(struct mlx5_core_dev *dev)
 	return res;
 }
 
+/* The shared FDB of the device's SD group is active and no LAG is.
+ * mlx5_lag_is_active() is true then as well, although the ports are not
+ * in a LAG.
+ */
+bool mlx5_lag_is_sd_fdb_only(struct mlx5_core_dev *dev)
+{
+	struct mlx5_lag *ldev;
+	bool res;
+
+	rcu_read_lock();
+	ldev = mlx5_lag_dev_rcu(dev);
+	res  = ldev && !__mlx5_lag_is_active(ldev) &&
+	       __mlx5_lag_is_sd_active(ldev, dev);
+	rcu_read_unlock();
+
+	return res;
+}
+
 bool mlx5_lag_is_shared_fdb(struct mlx5_core_dev *dev)
 {
 	struct mlx5_lag *ldev;

@@ -8,6 +8,7 @@
 #include "bridge.h"
 #include "esw/bridge.h"
 #include "en_rep.h"
+#include "lag/lag.h"
 
 #define MLX5_ESW_BRIDGE_UPDATE_INTERVAL 1000
 
@@ -208,7 +209,10 @@ mlx5_esw_bridge_changeupper_validate_netdev(void *ptr)
 
 		priv = netdev_priv(lower);
 		mdev = priv->mdev;
-		if (!mlx5_lag_is_active(mdev))
+		/* The shared FDB of an SD group alone is not a LAG of the
+		 * ports.
+		 */
+		if (!mlx5_lag_is_active(mdev) || mlx5_lag_is_sd_fdb_only(mdev))
 			return -EAGAIN;
 		if (!mlx5_lag_is_shared_fdb(mdev))
 			return -EOPNOTSUPP;
