@@ -195,6 +195,7 @@ struct mlx5_ib_ucontext {
 	 */
 	struct mutex		db_page_mutex;
 	struct mlx5_bfreg_info	bfregi;
+	struct mlx5r_gvmi	*gvmi;
 	u8			cqe_version;
 	/* Transport Domain number */
 	u32			tdn;
@@ -214,6 +215,7 @@ struct mlx5_ib_pd {
 	struct ib_pd		ibpd;
 	u32			pdn;
 	u16			uid;
+	struct mlx5r_gvmi	*gvmi;
 };
 
 enum {
@@ -576,7 +578,7 @@ enum mlx5_ib_cq_pr_flags {
 struct mlx5_ib_cq {
 	struct ib_cq		ibcq;
 	struct mlx5_core_cq	mcq;
-	struct mlx5_core_dev	*mdev;
+	struct mlx5r_gvmi	*gvmi;
 	struct mlx5_ib_cq_buf	buf;
 	struct mlx5_db		db;
 
@@ -689,7 +691,7 @@ struct mlx5_ib_mkey {
 struct mlx5_ib_mr {
 	struct ib_mr ibmr;
 	struct mlx5_ib_mkey mmkey;
-	struct mlx5_core_dev *mdev;
+	struct mlx5r_gvmi *gvmi;
 
 	struct ib_umem *umem;
 	/* The mr is data direct related */
@@ -1299,12 +1301,12 @@ static inline bool mlx5r_sd_active(struct mlx5_ib_dev *dev)
  */
 static inline struct mlx5_core_dev *__ib_pd_to_mdev(struct ib_pd *pd)
 {
-	return to_dev(pd->device)->mdev;
+	return to_mpd(pd)->gvmi->mdev;
 }
 
 static inline struct mlx5_core_dev *__mlx5_ib_pd_to_mdev(struct mlx5_ib_pd *pd)
 {
-	return to_dev(pd->ibpd.device)->mdev;
+	return pd->gvmi->mdev;
 }
 
 #define pd_to_mdev(pd) \
@@ -1342,7 +1344,7 @@ static inline struct mlx5_core_dev *srq_to_mdev(struct mlx5_core_srq *msrq)
 
 static inline struct mlx5_core_dev *mr_to_mdev(struct mlx5_ib_mr *mr)
 {
-	return mr->mdev;
+	return mr->gvmi->mdev;
 }
 
 static inline struct mlx5_core_dev *mw_to_mdev(struct ib_mw *ibmw)
@@ -1352,12 +1354,12 @@ static inline struct mlx5_core_dev *mw_to_mdev(struct ib_mw *ibmw)
 
 static inline struct mlx5_core_dev *uctx_to_mdev(struct mlx5_ib_ucontext *uctx)
 {
-	return to_dev(uctx->ibucontext.device)->mdev;
+	return uctx->gvmi->mdev;
 }
 
 static inline struct mlx5_core_dev *cq_to_mdev(struct mlx5_ib_cq *cq)
 {
-	return cq->mdev;
+	return cq->gvmi->mdev;
 }
 
 static inline struct mlx5_ib_mw *to_mmw(struct ib_mw *ibmw)
@@ -1499,8 +1501,7 @@ void mlx5_ib_populate_pas(struct ib_umem *umem, size_t page_size, __be64 *pas,
 int mlx5_ib_get_cqe_size(struct ib_cq *ibcq);
 int mlx5r_frmr_pools_init(struct ib_device *device);
 void mlx5r_frmr_pools_cleanup(struct ib_device *device);
-struct mlx5_ib_mr *mlx5_mr_cache_alloc(struct mlx5_ib_dev *dev,
-				       struct mlx5_core_dev *mdev,
+struct mlx5_ib_mr *mlx5_mr_cache_alloc(struct mlx5r_gvmi *gvmi,
 				       int access_flags, int access_mode,
 				       int ndescs);
 

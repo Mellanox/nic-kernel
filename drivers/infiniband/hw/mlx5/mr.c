@@ -78,10 +78,10 @@ static void set_mkc_access_pd_addr_fields(void *mkc, int acc, u64 start_addr,
 	MLX5_SET64(mkc, mkc, start_addr, start_addr);
 }
 
-static int validate_ordering_access(struct mlx5_ib_dev *dev, int acc)
+static int validate_ordering_access(struct mlx5_core_dev *mdev, int acc)
 {
 	/* If HW disallows Strong Ordered writes, RO/UNORDERED must be set */
-	if (MLX5_CAP_GEN(dev->mdev, mkc_order_write_after_write_ro_only)) {
+	if (MLX5_CAP_GEN(mdev, mkc_order_write_after_write_ro_only)) {
 		if (!(acc & (IB_ACCESS_RELAXED_ORDERING | IB_ACCESS_UNORDERED)))
 			return -EOPNOTSUPP;
 	}
@@ -160,7 +160,7 @@ _mlx5_frmr_pool_alloc(struct ib_pd *pd, struct ib_umem *umem,
 	if (!mr)
 		return ERR_PTR(-ENOMEM);
 
-	mr->mdev = pd_to_mdev(pd);
+	mr->gvmi = to_mpd(pd)->gvmi;
 
 	mr->ibmr.frmr.key.ats = mlx5_umem_needs_ats(mdev, umem,
 						    access_flags);
@@ -191,14 +191,15 @@ _mlx5_frmr_pool_alloc(struct ib_pd *pd, struct ib_umem *umem,
 	return mr;
 }
 
-struct mlx5_ib_mr *mlx5_mr_cache_alloc(struct mlx5_ib_dev *dev,
-				       struct mlx5_core_dev *mdev,
+struct mlx5_ib_mr *mlx5_mr_cache_alloc(struct mlx5r_gvmi *gvmi,
 				       int access_flags, int access_mode,
 				       int ndescs)
 {
+	struct mlx5_ib_dev *dev = gvmi->dev;
 	struct ib_frmr_key key = {
 		.access_flags =
-			mlx5r_umr_get_unchangeable_access_flags(mdev, access_flags),
+			mlx5r_umr_get_unchangeable_access_flags(gvmi->mdev,
+								access_flags),
 		.vendor_key = access_mode == MLX5_MKC_ACCESS_MODE_MTT ?
 				      0 :
 				      MLX5_FRMR_POOLS_KEY_ACCESS_MODE_KSM_MASK,
@@ -212,7 +213,7 @@ struct mlx5_ib_mr *mlx5_mr_cache_alloc(struct mlx5_ib_dev *dev,
 	if (!mr)
 		return ERR_PTR(-ENOMEM);
 
-	mr->mdev = mdev;
+	mr->gvmi = gvmi;
 
 	init_waitqueue_head(&mr->mmkey.wait);
 
@@ -319,7 +320,7 @@ static int mlx5r_build_frmr_key(struct ib_device *device,
 	if (in->vendor_key & ~MLX5_FRMR_POOLS_KEY_VENDOR_KEY_SUPPORTED)
 		return -EOPNOTSUPP;
 
-	err = validate_ordering_access(dev, in->access_flags);
+	err = validate_ordering_access(dev->mdev, in->access_flags);
 	if (err)
 		return err;
 
@@ -364,7 +365,7 @@ struct ib_mr *mlx5_ib_get_dma_mr(struct ib_pd *pd, int acc)
 	if (!mr)
 		return ERR_PTR(-ENOMEM);
 
-	mr->mdev = pd_to_mdev(pd);
+	mr->gvmi = to_mpd(pd)->gvmi;
 
 	in = kzalloc(inlen, GFP_KERNEL);
 	if (!in) {
@@ -486,7 +487,7 @@ reg_create_crossing_vhca_mr(struct ib_pd *pd, u64 iova, u64 length, int access_f
 	if (!mr)
 		return ERR_PTR(-ENOMEM);
 
-	mr->mdev = pd_to_mdev(pd);
+	mr->gvmi = to_mpd(pd)->gvmi;
 
 	inlen = MLX5_ST_SZ_BYTES(create_mkey_in);
 	in = kvzalloc(inlen, GFP_KERNEL);
@@ -554,7 +555,7 @@ static struct mlx5_ib_mr *reg_create(struct ib_pd *pd, struct ib_umem *umem,
 	if (!mr)
 		return ERR_PTR(-ENOMEM);
 
-	mr->mdev = pd_to_mdev(pd);
+	mr->gvmi = to_mpd(pd)->gvmi;
 
 	mr->ibmr.pd = pd;
 	mr->access_flags = access_flags;
@@ -654,7 +655,7 @@ static struct ib_mr *mlx5_ib_get_dm_mr(struct ib_pd *pd, u64 start_addr,
 	if (!mr)
 		return ERR_PTR(-ENOMEM);
 
-	mr->mdev = pd_to_mdev(pd);
+	mr->gvmi = to_mpd(pd)->gvmi;
 
 	in = kzalloc(inlen, GFP_KERNEL);
 	if (!in) {
@@ -710,11 +711,10 @@ struct ib_mr *mlx5_ib_reg_dm_mr(struct ib_pd *pd, struct ib_dm *dm,
 {
 	struct mlx5_ib_dm *mdm = to_mdm(dm);
 	struct mlx5_core_dev *mdev = to_dev(dm->device)->mdev;
-	struct mlx5_ib_dev *ib_dev = to_dev(dm->device);
 	u64 start_addr = mdm->dev_addr + attr->offset;
 	int mode, err;
 
-	err = validate_ordering_access(ib_dev, attr->access_flags);
+	err = validate_ordering_access(mdev, attr->access_flags);
 	if (err)
 		return ERR_PTR(err);
 
@@ -880,7 +880,7 @@ struct ib_mr *mlx5_ib_reg_user_mr(struct ib_pd *pd, u64 start, u64 length,
 	mlx5_ib_dbg(dev, "start 0x%llx, iova 0x%llx, length 0x%llx, access_flags 0x%x\n",
 		    start, iova, length, access_flags);
 
-	err = validate_ordering_access(dev, access_flags);
+	err = validate_ordering_access(pd_to_mdev(pd), access_flags);
 	if (err)
 		return ERR_PTR(err);
 
@@ -1218,7 +1218,7 @@ struct ib_mr *mlx5_ib_reg_user_mr_dmabuf(struct ib_pd *pd, u64 offset,
 		    "offset 0x%llx, virt_addr 0x%llx, length 0x%llx, fd %d, access_flags 0x%x, mlx5_access_flags 0x%x\n",
 		    offset, virt_addr, length, fd, access_flags, mlx5_access_flags);
 
-	err = validate_ordering_access(dev, access_flags);
+	err = validate_ordering_access(pd_to_mdev(pd), access_flags);
 	if (err)
 		return ERR_PTR(err);
 
@@ -1355,8 +1355,11 @@ struct ib_mr *mlx5_ib_rereg_user_mr(struct ib_mr *ib_mr, int flags, u64 start,
 		new_access_flags = mr->access_flags;
 	if (!(flags & IB_MR_REREG_PD))
 		new_pd = ib_mr->pd;
+	/* The mkey and the umem of an MR belong to its core device */
+	if (to_mpd(new_pd)->gvmi != mr->gvmi)
+		return ERR_PTR(-EINVAL);
 
-	err = validate_ordering_access(dev, new_access_flags);
+	err = validate_ordering_access(mr_to_mdev(mr), new_access_flags);
 	if (err)
 		return ERR_PTR(err);
 
@@ -1792,7 +1795,7 @@ static struct mlx5_ib_mr *mlx5_ib_alloc_pi_mr(struct ib_pd *pd,
 	if (!mr)
 		return ERR_PTR(-ENOMEM);
 
-	mr->mdev = pd_to_mdev(pd);
+	mr->gvmi = to_mpd(pd)->gvmi;
 
 	mr->ibmr.pd = pd;
 	mr->ibmr.device = pd->device;
@@ -1932,7 +1935,7 @@ static struct ib_mr *__mlx5_ib_alloc_mr(struct ib_pd *pd,
 	if (!mr)
 		return ERR_PTR(-ENOMEM);
 
-	mr->mdev = pd_to_mdev(pd);
+	mr->gvmi = to_mpd(pd)->gvmi;
 
 	in = kzalloc(inlen, GFP_KERNEL);
 	if (!in) {
