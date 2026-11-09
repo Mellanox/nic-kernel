@@ -1358,7 +1358,7 @@ static int mlx5e_uplink_rep_enable(struct mlx5e_priv *priv)
 	mlx5_notifier_register(mdev, &priv->events_nb);
 	mlx5e_dcbnl_initialize(priv);
 	mlx5e_dcbnl_init_app(priv);
-	mlx5e_rep_bridge_init(priv);
+	mlx5e_rep_bridge_init(mdev);
 
 	netdev->wanted_features |= NETIF_F_HW_TC;
 
@@ -1388,7 +1388,7 @@ static void mlx5e_uplink_rep_disable(struct mlx5e_priv *priv)
 
 	/* clean-up uplink's mpfs mac table */
 	queue_work(priv->wq, &priv->set_rx_mode_work);
-	mlx5e_rep_bridge_cleanup(priv);
+	mlx5e_rep_bridge_cleanup(mdev);
 	mlx5e_dcbnl_delete_app(priv);
 	mlx5_notifier_unregister(mdev, &priv->events_nb);
 	mlx5e_rep_tc_disable(priv);

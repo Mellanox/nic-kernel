@@ -538,10 +538,9 @@ static void mlx5_esw_bridge_update_work(struct work_struct *work)
 			   msecs_to_jiffies(MLX5_ESW_BRIDGE_UPDATE_INTERVAL));
 }
 
-void mlx5e_rep_bridge_init(struct mlx5e_priv *priv)
+void mlx5e_rep_bridge_init(struct mlx5_core_dev *mdev)
 {
 	struct mlx5_esw_bridge_offloads *br_offloads;
-	struct mlx5_core_dev *mdev = priv->mdev;
 	struct mlx5_eswitch *esw =
 		mdev->priv.eswitch;
 	int err;
@@ -599,10 +598,9 @@ err_alloc_wq:
 	rtnl_unlock();
 }
 
-void mlx5e_rep_bridge_cleanup(struct mlx5e_priv *priv)
+void mlx5e_rep_bridge_cleanup(struct mlx5_core_dev *mdev)
 {
 	struct mlx5_esw_bridge_offloads *br_offloads;
-	struct mlx5_core_dev *mdev = priv->mdev;
 	struct mlx5_eswitch *esw =
 		mdev->priv.eswitch;
 
