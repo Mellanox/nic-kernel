@@ -4677,7 +4677,8 @@ static void mlx5_ib_stage_init_cleanup(struct mlx5_ib_dev *dev)
 	struct mlx5r_gvmi *gvmi;
 	int i;
 
-	mlx5_cmd_cleanup_async_ctx(&dev->async_ctx);
+	mlx5r_for_each_gvmi(dev, gvmi, i)
+		mlx5_cmd_cleanup_async_ctx(&gvmi->async_ctx);
 	mlx5_ib_data_direct_cleanup(dev);
 	mlx5_ib_cleanup_multiport_master(dev);
 	mlx5r_for_each_gvmi(dev, gvmi, i)
@@ -4758,7 +4759,8 @@ static int mlx5_ib_stage_init_init(struct mlx5_ib_dev *dev)
 			goto err_dd;
 	}
 
-	mlx5_cmd_init_async_ctx(mdev, &dev->async_ctx);
+	mlx5r_for_each_gvmi(dev, gvmi, i)
+		mlx5_cmd_init_async_ctx(gvmi->mdev, &gvmi->async_ctx);
 
 	return 0;
 err_dd:
