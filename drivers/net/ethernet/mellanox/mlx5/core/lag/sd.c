@@ -21,6 +21,36 @@ mlx5_lag_sd_get_hca_comp(struct mlx5_core_dev *dev)
 	return primary ? primary->priv.hca_devcom_comp : NULL;
 }
 
+/* Lock the SD devcom of every SD group in the ldev. A group is in the ldev
+ * from mlx5_lag_sd_join() to mlx5_lag_sd_leave(), which hold the HCA devcom
+ * component for write, as the callers here do. Outside of that window a
+ * device may be unregistering its SD devcom, see mlx5_sd_cleanup().
+ */
+void mlx5_lag_sd_devcoms_lock(struct mlx5_lag *ldev)
+{
+	struct lag_fn *fn;
+	int i;
+
+	mlx5_ldev_for_each(i, 0, ldev) {
+		fn = mlx5_lag_fn(ldev, i);
+		mlx5_devcom_comp_assert_locked(fn->dev->priv.hca_devcom_comp);
+		if (fn->group_id)
+			mlx5_devcom_comp_lock(mlx5_sd_get_devcom(fn->dev));
+	}
+}
+
+void mlx5_lag_sd_devcoms_unlock(struct mlx5_lag *ldev)
+{
+	struct lag_fn *fn;
+	int i;
+
+	mlx5_ldev_for_each_reverse(i, ldev->max_fns, 0, ldev) {
+		fn = mlx5_lag_fn(ldev, i);
+		if (fn->group_id)
+			mlx5_devcom_comp_unlock(mlx5_sd_get_devcom(fn->dev));
+	}
+}
+
 /* All SD members must have completed esw_offloads_enable (i.e., reached
  * mlx5_esw_offloads_devcom_init) and become eswitch-peers of the primary.
  * Until then, mlx5_eswitch_is_peer() returns false for the not-yet-paired
