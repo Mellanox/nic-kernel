@@ -1580,6 +1580,8 @@ void mlx5_disable_lag(struct mlx5_lag *ldev)
 		return;
 
 	if (shared_fdb) {
+		if (mlx5_lag_has_sd_group(ldev))
+			mlx5_lag_reset_vports_speed(ldev);
 		mlx5_lag_shared_fdb_destroy(ldev, 0);
 		return;
 	}
@@ -1760,6 +1762,7 @@ static void mlx5_lag_modify_device_vports_speed(struct mlx5_core_dev *mdev,
 
 void mlx5_lag_set_vports_agg_speed(struct mlx5_lag *ldev)
 {
+	u32 filter = MLX5_LAG_FILTER_PORTS;
 	struct mlx5_core_dev *mdev;
 	struct lag_fn *fn;
 	u32 speed;
@@ -1779,8 +1782,10 @@ void mlx5_lag_set_vports_agg_speed(struct mlx5_lag *ldev)
 		return;
 
 	speed = speed / MLX5_MAX_TX_SPEED_UNIT;
+	if (__mlx5_lag_is_sriov(ldev) && mlx5_lag_has_sd_group(ldev))
+		filter = MLX5_LAG_FILTER_ALL;
 
-	mlx5_ldev_for_each(pf_idx, 0, ldev) {
+	mlx5_lag_for_each(pf_idx, 0, ldev, filter) {
 		fn = mlx5_lag_fn(ldev, pf_idx);
 		if (!fn)
 			continue;
@@ -1796,8 +1801,8 @@ void mlx5_lag_reset_vports_speed(struct mlx5_lag *ldev)
 {
 	struct mlx5_core_dev *mdev;
 	struct lag_fn *fn;
+	int pf_idx, i;
 	u32 speed;
-	int pf_idx;
 	int ret;
 
 	mlx5_ldev_for_each(pf_idx, 0, ldev) {
@@ -1817,7 +1822,15 @@ void mlx5_lag_reset_vports_speed(struct mlx5_lag *ldev)
 		}
 
 		speed = speed / MLX5_MAX_TX_SPEED_UNIT;
-		mlx5_lag_modify_device_vports_speed(mdev, speed);
+		if (!__mlx5_lag_is_sriov(ldev) || !fn->group_id) {
+			mlx5_lag_modify_device_vports_speed(mdev, speed);
+			continue;
+		}
+
+		mlx5_lag_for_each(i, 0, ldev, fn->group_id) {
+			mdev = mlx5_lag_fn(ldev, i)->dev;
+			mlx5_lag_modify_device_vports_speed(mdev, speed);
+		}
 	}
 }
 #endif
@@ -1912,7 +1925,8 @@ static void mlx5_do_bond(struct mlx5_lag *ldev)
 		mlx5_modify_lag(ldev, &tracker);
 		mlx5_lag_set_vports_agg_speed(ldev);
 	} else if (mlx5_lag_should_disable_lag(ldev, do_bond)) {
-		mlx5_lag_reset_vports_speed(ldev);
+		if (!mlx5_lag_has_sd_group(ldev))
+			mlx5_lag_reset_vports_speed(ldev);
 		mlx5_disable_lag(ldev);
 	}
 }
