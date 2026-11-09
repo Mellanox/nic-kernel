@@ -221,36 +221,6 @@ void mlx5_lag_disable_mpesw(struct mlx5_lag *ldev)
 		mlx5_lag_clear_master(ldev);
 }
 
-/* Lock the SD devcom of every SD group in the ldev. A group is in the ldev
- * from mlx5_lag_sd_join() to mlx5_lag_sd_leave(), which hold the HCA devcom
- * component for write, as the callers here do. Outside of that window a
- * device may be unregistering its SD devcom, see mlx5_sd_cleanup().
- */
-void mlx5_mpesw_sd_devcoms_lock(struct mlx5_lag *ldev)
-{
-	struct lag_fn *fn;
-	int i;
-
-	mlx5_ldev_for_each(i, 0, ldev) {
-		fn = mlx5_lag_fn(ldev, i);
-		mlx5_devcom_comp_assert_locked(fn->dev->priv.hca_devcom_comp);
-		if (fn->group_id)
-			mlx5_devcom_comp_lock(mlx5_sd_get_devcom(fn->dev));
-	}
-}
-
-void mlx5_mpesw_sd_devcoms_unlock(struct mlx5_lag *ldev)
-{
-	struct lag_fn *fn;
-	int i;
-
-	mlx5_ldev_for_each_reverse(i, ldev->max_fns, 0, ldev) {
-		fn = mlx5_lag_fn(ldev, i);
-		if (fn->group_id)
-			mlx5_devcom_comp_unlock(mlx5_sd_get_devcom(fn->dev));
-	}
-}
-
 static void mlx5_mpesw_work(struct work_struct *work)
 {
 	struct mlx5_mpesw_work_st *mpesww = container_of(work, struct mlx5_mpesw_work_st, work);
@@ -264,14 +234,14 @@ static void mlx5_mpesw_work(struct work_struct *work)
 	}
 
 	mlx5_devcom_comp_lock(devcom);
-	mlx5_mpesw_sd_devcoms_lock(ldev);
+	mlx5_lag_sd_devcoms_lock(ldev);
 	mutex_lock(&ldev->lock);
 	if (mpesww->op == MLX5_MPESW_OP_ENABLE)
 		mpesww->result = mlx5_lag_enable_mpesw(ldev);
 	else if (mpesww->op == MLX5_MPESW_OP_DISABLE)
 		mlx5_lag_disable_mpesw(ldev);
 	mutex_unlock(&ldev->lock);
-	mlx5_mpesw_sd_devcoms_unlock(ldev);
+	mlx5_lag_sd_devcoms_unlock(ldev);
 	mlx5_devcom_comp_unlock(devcom);
 complete:
 	complete(&mpesww->comp);

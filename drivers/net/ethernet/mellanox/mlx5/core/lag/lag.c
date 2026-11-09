@@ -2808,7 +2808,7 @@ static void mlx5_lag_change_teardown(struct mlx5_lag *ldev)
 	bool mpesw = ldev->mode == MLX5_LAG_MODE_MPESW;
 
 	if (mpesw)
-		mlx5_mpesw_sd_devcoms_lock(ldev);
+		mlx5_lag_sd_devcoms_lock(ldev);
 	mutex_lock(&ldev->lock);
 	if (__mlx5_lag_is_active(ldev)) {
 		if (ldev->mode == MLX5_LAG_MODE_MPESW)
@@ -2818,7 +2818,7 @@ static void mlx5_lag_change_teardown(struct mlx5_lag *ldev)
 	}
 	mutex_unlock(&ldev->lock);
 	if (mpesw)
-		mlx5_mpesw_sd_devcoms_unlock(ldev);
+		mlx5_lag_sd_devcoms_unlock(ldev);
 }
 
 static void mlx5_lag_disable_change_locked(struct mlx5_core_dev *dev,
