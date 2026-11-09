@@ -48,6 +48,9 @@
 #define MLX5_IB_DEFAULT_UIDX 0xffffff
 #define MLX5_USER_ASSIGNED_UIDX_MASK __mlx5_mask(qpc, user_index)
 
+/* One core device for each NUMA node of a two-socket host */
+#define MLX5_IB_MAX_GVMIS 2
+
 static __always_inline unsigned long
 __mlx5_log_page_size_to_bitmap(unsigned int log_pgsz_bits,
 			       unsigned int pgsz_shift)
@@ -1106,6 +1109,11 @@ struct mlx5_macsec {
 	struct notifier_block blocking_events_nb;
 };
 
+struct mlx5r_gvmi {
+	struct mlx5_ib_dev	*dev;
+	struct mlx5_core_dev	*mdev;
+};
+
 struct mlx5_ib_dev {
 	struct ib_device		ib_dev;
 	struct mlx5_core_dev		*mdev;
@@ -1118,6 +1126,8 @@ struct mlx5_ib_dev {
 	spinlock_t			pending_events_lock;
 	struct work_struct		pending_events_work;
 	struct notifier_block		sys_error_events;
+	struct mlx5r_gvmi		gvmi[MLX5_IB_MAX_GVMIS];
+	u8				num_gvmis;
 	struct notifier_block           lag_events;
 	int				num_ports;
 	/* serialize update of capability mask
@@ -1264,6 +1274,20 @@ static inline struct mlx5_ib_srq *to_mibsrq(struct mlx5_core_srq *msrq)
 static inline struct mlx5_ib_mr *to_mmr(struct ib_mr *ibmr)
 {
 	return container_of(ibmr, struct mlx5_ib_mr, ibmr);
+}
+
+#define mlx5r_for_each_gvmi(dev, pos, i)				\
+	for (i = 0, pos = (dev)->gvmi; i < (dev)->num_gvmis; i++, pos++)
+
+static inline struct mlx5_core_dev *
+mlx5r_primary_mdev(struct mlx5_ib_dev *dev)
+{
+	return dev->gvmi[0].mdev;
+}
+
+static inline bool mlx5r_sd_active(struct mlx5_ib_dev *dev)
+{
+	return dev->num_gvmis > 1;
 }
 
 /*
@@ -1552,6 +1576,8 @@ extern const struct mmu_interval_notifier_ops mlx5_mn_ops;
 void __mlx5_ib_remove(struct mlx5_ib_dev *dev,
 		      const struct mlx5_ib_profile *profile,
 		      int stage);
+void mlx5r_init_single_gvmi(struct mlx5_ib_dev *dev,
+			    struct mlx5_core_dev *mdev);
 int __mlx5_ib_add(struct mlx5_ib_dev *dev,
 		  const struct mlx5_ib_profile *profile);
 
