@@ -231,6 +231,21 @@ static int mlx5_lag_shared_fdb_deactivate(struct mlx5_lag *ldev, u32 filter)
 	return 0;
 }
 
+static int mlx5_lag_shared_fdb_enable_ib(struct mlx5_lag *ldev,
+					 struct mlx5_core_dev *master,
+					 u32 filter)
+{
+	int err;
+
+	mlx5_lag_rescan_dev_locked(ldev, master, true);
+	err = mlx5_lag_reload_ib_reps_from_locked(ldev, 0, filter, false);
+	if (err) {
+		mlx5_core_err(master, "Failed to enable lag\n");
+		mlx5_lag_rescan_dev_locked(ldev, master, false);
+	}
+	return err;
+}
+
 /**
  * mlx5_lag_shared_fdb_create - Create shared FDB LAG
  * @ldev: LAG device
@@ -278,19 +293,15 @@ int mlx5_lag_shared_fdb_create(struct mlx5_lag *ldev,
 		goto err_add_devices;
 	}
 
-	mlx5_lag_rescan_dev_locked(ldev, dev0, true);
-	err = mlx5_lag_reload_ib_reps_from_locked(ldev, 0, filter, false);
-	if (err) {
-		mlx5_core_err(dev0, "Failed to enable lag\n");
-		goto err_rescan_drivers;
-	}
+	err = mlx5_lag_shared_fdb_enable_ib(ldev, dev0, filter);
+	if (err)
+		goto err_deactivate;
 
 	if (filter == MLX5_LAG_FILTER_PORTS || filter == MLX5_LAG_FILTER_ALL)
 		mlx5_lag_set_vports_agg_speed(ldev);
 	return 0;
 
-err_rescan_drivers:
-	mlx5_lag_rescan_dev_locked(ldev, dev0, false);
+err_deactivate:
 	mlx5_lag_shared_fdb_deactivate(ldev, filter);
 	if (filter != MLX5_LAG_FILTER_PORTS && filter != MLX5_LAG_FILTER_ALL)
 		mlx5_lag_unload_reps_from_locked(ldev, filter);
