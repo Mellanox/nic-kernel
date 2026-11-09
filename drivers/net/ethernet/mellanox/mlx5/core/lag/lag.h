@@ -143,14 +143,14 @@ static inline int mlx5_lag_xa_to_dev_idx(struct mlx5_lag *ldev, int xa_idx)
 	return fn ? mlx5_get_dev_index(fn->dev) : -ENOENT;
 }
 
-/* Find lag_fn by device index (reverse lookup from mlx5_get_dev_index) */
+/* Find a physical port by its native index, excluding SD secondaries. */
 static inline struct lag_fn *
-mlx5_lag_fn_by_dev_idx(struct mlx5_lag *ldev, int dev_idx)
+mlx5_lag_port_by_dev_idx(struct mlx5_lag *ldev, int dev_idx)
 {
 	struct lag_fn *fn;
 	unsigned long idx;
 
-	xa_for_each(&ldev->fns, idx, fn) {
+	xa_for_each_marked(&ldev->fns, idx, fn, MLX5_LAG_XA_MARK_PORT) {
 		if (mlx5_get_dev_index(fn->dev) == dev_idx)
 			return fn;
 	}

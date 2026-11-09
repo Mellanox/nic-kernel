@@ -88,7 +88,8 @@ static int mlx5_lag_create_port_sel_table(struct mlx5_lag *ldev,
 			/* affinity is 1-indexed device index,
 			 * use reverse lookup.
 			 */
-			mdev = mlx5_lag_fn_by_dev_idx(ldev, affinity - 1)->dev;
+			mdev = mlx5_lag_port_by_dev_idx(ldev,
+							affinity - 1)->dev;
 			dest.vport.vhca_id = MLX5_CAP_GEN(mdev, vhca_id);
 			lag_definer->rules[idx] = mlx5_add_flow_rules(lag_definer->ft,
 								      NULL, &flow_act,
@@ -605,7 +606,8 @@ static int __mlx5_lag_modify_definers_destinations(struct mlx5_lag *ldev,
 			 * use reverse lookup.
 			 */
 			affinity = ports[idx];
-			mdev = mlx5_lag_fn_by_dev_idx(ldev, affinity - 1)->dev;
+			mdev = mlx5_lag_port_by_dev_idx(ldev,
+							affinity - 1)->dev;
 			dest.vport.vhca_id = MLX5_CAP_GEN(mdev, vhca_id);
 			err = mlx5_modify_rule_destination(def->rules[idx], &dest, NULL);
 			if (err)
