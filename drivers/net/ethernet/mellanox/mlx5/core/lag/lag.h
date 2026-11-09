@@ -209,6 +209,8 @@ mlx5_lag_is_ready(struct mlx5_lag *ldev)
 }
 
 #ifdef CONFIG_MLX5_ESWITCH
+int mlx5_lag_sd_bond_create(struct mlx5_lag *ldev, struct lag_tracker *tracker);
+void mlx5_lag_sd_bond_destroy(struct mlx5_lag *ldev);
 int mlx5_lag_shared_fdb_create(struct mlx5_lag *ldev,
 			       struct lag_tracker *tracker,
 			       enum mlx5_lag_mode mode,
@@ -220,6 +222,14 @@ int mlx5_lag_create_single_fdb(struct mlx5_lag *ldev);
 void mlx5_lag_destroy_single_fdb(struct mlx5_lag *ldev);
 bool mlx5_lag_shared_fdb_supported_filter(struct mlx5_lag *ldev, u32 filter);
 #else
+static inline int mlx5_lag_sd_bond_create(struct mlx5_lag *ldev,
+					  struct lag_tracker *tracker)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline void mlx5_lag_sd_bond_destroy(struct mlx5_lag *ldev) {}
+
 static inline int mlx5_lag_shared_fdb_create(struct mlx5_lag *ldev,
 					     struct lag_tracker *tracker,
 					     enum mlx5_lag_mode mode,
