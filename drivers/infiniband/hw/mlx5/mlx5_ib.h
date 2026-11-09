@@ -1117,6 +1117,8 @@ struct mlx5r_gvmi {
 	struct umr_common	umrc;
 	struct mlx5_sq_bfreg	bfreg;
 	struct mlx5_sq_bfreg	fp_bfreg;
+	struct mlx5_ib_pf_eq	odp_pf_eq;
+	struct xarray		odp_mkeys;
 };
 
 struct mlx5_ib_dev {
@@ -1157,9 +1159,6 @@ struct mlx5_ib_dev {
 	struct ib_odp_caps	odp_caps;
 	u64			odp_max_size;
 	struct mutex		odp_eq_mutex;
-	struct mlx5_ib_pf_eq	odp_pf_eq;
-
-	struct xarray		odp_mkeys;
 
 	struct mlx5_ib_flow_db	*flow_db;
 	/* protect resources needed as part of reset flow */
@@ -1367,6 +1366,11 @@ static inline struct mlx5_core_dev *cq_to_mdev(struct mlx5_ib_cq *cq)
 	return cq->gvmi->mdev;
 }
 
+static inline struct mlx5r_gvmi *pf_eq_to_gvmi(struct mlx5_ib_pf_eq *eq)
+{
+	return container_of(eq, struct mlx5r_gvmi, odp_pf_eq);
+}
+
 static inline struct mlx5_ib_mw *to_mmw(struct ib_mw *ibmw)
 {
 	return container_of(ibmw, struct mlx5_ib_mw, ibmw);
@@ -1529,7 +1533,7 @@ void mlx5_ib_revoke_data_direct_mrs(struct mlx5_ib_dev *dev);
 
 #ifdef CONFIG_INFINIBAND_ON_DEMAND_PAGING
 int mlx5_ib_odp_init_one(struct mlx5_ib_dev *ibdev);
-int mlx5r_odp_create_eq(struct mlx5_ib_dev *dev, struct mlx5_ib_pf_eq *eq);
+int mlx5r_odp_create_eq(struct ib_pd *pd);
 void mlx5_ib_odp_cleanup_one(struct mlx5_ib_dev *ibdev);
 int __init mlx5_ib_odp_init(void);
 void mlx5_ib_odp_cleanup(void);
@@ -1543,11 +1547,7 @@ int mlx5_ib_advise_mr_prefetch(struct ib_pd *pd,
 int mlx5_ib_init_odp_mr(struct mlx5_ib_mr *mr, struct ib_pd *pd);
 #else /* CONFIG_INFINIBAND_ON_DEMAND_PAGING */
 static inline int mlx5_ib_odp_init_one(struct mlx5_ib_dev *ibdev) { return 0; }
-static inline int mlx5r_odp_create_eq(struct mlx5_ib_dev *dev,
-				      struct mlx5_ib_pf_eq *eq)
-{
-	return 0;
-}
+static inline int mlx5r_odp_create_eq(struct ib_pd *pd) { return 0; }
 static inline void mlx5_ib_odp_cleanup_one(struct mlx5_ib_dev *ibdev) {}
 static inline int mlx5_ib_odp_init(void) { return 0; }
 static inline void mlx5_ib_odp_cleanup(void)				    {}
@@ -1716,12 +1716,12 @@ int bfregn_to_uar_index(struct mlx5_core_dev *mdev,
 			struct mlx5_bfreg_info *bfregi, u32 bfregn,
 			bool dyn_bfreg);
 
-static inline int mlx5r_store_odp_mkey(struct mlx5_ib_dev *dev,
+static inline int mlx5r_store_odp_mkey(struct xarray *odp_mkeys,
 				       struct mlx5_ib_mkey *mmkey)
 {
 	refcount_set(&mmkey->usecount, 1);
 
-	return xa_err(xa_store(&dev->odp_mkeys, mlx5_base_mkey(mmkey->key),
+	return xa_err(xa_store(odp_mkeys, mlx5_base_mkey(mmkey->key),
 			       mmkey, GFP_KERNEL));
 }
 
