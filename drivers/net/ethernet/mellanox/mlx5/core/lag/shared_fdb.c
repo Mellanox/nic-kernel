@@ -464,6 +464,7 @@ restore:
 
 void mlx5_lag_sd_bond_destroy(struct mlx5_lag *ldev)
 {
+	mlx5_lag_reset_vports_speed(ldev);
 	mlx5_lag_remove_devices_filter(ldev, MLX5_LAG_FILTER_ALL);
 	/* Firmware still has the LAG if this fails. Stop here, like
 	 * mlx5_lag_shared_fdb_destroy().

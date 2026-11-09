@@ -1581,8 +1581,9 @@ void mlx5_disable_lag(struct mlx5_lag *ldev)
 
 	if (shared_fdb) {
 		if (mlx5_lag_has_sd_group(ldev))
-			mlx5_lag_reset_vports_speed(ldev);
-		mlx5_lag_shared_fdb_destroy(ldev, 0);
+			mlx5_lag_sd_bond_destroy(ldev);
+		else
+			mlx5_lag_shared_fdb_destroy(ldev, 0);
 		return;
 	}
 
@@ -1876,7 +1877,11 @@ static void mlx5_do_bond(struct mlx5_lag *ldev)
 
 		roce_lag = mlx5_lag_is_roce_lag(ldev);
 
-		if (shared_fdb) {
+		if (has_sd) {
+			err = mlx5_lag_sd_bond_create(ldev, &tracker);
+			if (err)
+				return;
+		} else if (shared_fdb) {
 			err = mlx5_lag_shared_fdb_create(ldev, &tracker,
 							 MLX5_LAG_MODE_SRIOV,
 							 0);
