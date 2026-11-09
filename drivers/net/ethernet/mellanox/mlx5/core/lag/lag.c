@@ -1291,7 +1291,7 @@ int mlx5_deactivate_lag(struct mlx5_lag *ldev)
 	return err;
 }
 
-bool mlx5_lag_check_prereq(struct mlx5_lag *ldev)
+static bool mlx5_lag_check_prereq_filter(struct mlx5_lag *ldev, u32 filter)
 {
 	int master_idx = mlx5_lag_get_dev_index_by_seq(ldev, MLX5_LAG_P1);
 #ifdef CONFIG_MLX5_ESWITCH
@@ -1306,7 +1306,7 @@ bool mlx5_lag_check_prereq(struct mlx5_lag *ldev)
 		return false;
 
 #ifdef CONFIG_MLX5_ESWITCH
-	mlx5_ldev_for_each(i, 0, ldev) {
+	mlx5_lag_for_each(i, 0, ldev, filter) {
 		fn = mlx5_lag_fn(ldev, i);
 		dev = fn->dev;
 		if (mlx5_eswitch_num_vfs(dev->priv.eswitch) && !is_mdev_switchdev_mode(dev))
@@ -1316,14 +1316,14 @@ bool mlx5_lag_check_prereq(struct mlx5_lag *ldev)
 	fn = mlx5_lag_fn(ldev, master_idx);
 	dev = fn->dev;
 	mode = mlx5_eswitch_mode(dev);
-	mlx5_ldev_for_each(i, 0, ldev) {
+	mlx5_lag_for_each(i, 0, ldev, filter) {
 		fn = mlx5_lag_fn(ldev, i);
 		if (mlx5_eswitch_mode(fn->dev) != mode)
 			return false;
 	}
 
 #else
-	mlx5_ldev_for_each(i, 0, ldev) {
+	mlx5_lag_for_each(i, 0, ldev, filter) {
 		fn = mlx5_lag_fn(ldev, i);
 		if (mlx5_sriov_is_enabled(fn->dev))
 			return false;
@@ -1331,7 +1331,7 @@ bool mlx5_lag_check_prereq(struct mlx5_lag *ldev)
 #endif
 	fn = mlx5_lag_fn(ldev, master_idx);
 	roce_support = mlx5_get_roce_state(fn->dev);
-	mlx5_ldev_for_each(i, 0, ldev) {
+	mlx5_lag_for_each(i, 0, ldev, filter) {
 		if (i == master_idx)
 			continue;
 		fn = mlx5_lag_fn(ldev, i);
@@ -1340,6 +1340,34 @@ bool mlx5_lag_check_prereq(struct mlx5_lag *ldev)
 	}
 
 	return true;
+}
+
+bool mlx5_lag_check_prereq(struct mlx5_lag *ldev)
+{
+	return mlx5_lag_check_prereq_filter(ldev, MLX5_LAG_FILTER_PORTS);
+}
+
+/* A bond shares its FDB with every function of an SD group, so an SD port
+ * can only be bonded as a complete group: its group_id is set only once every
+ * function of the group has joined the ldev. Check the common prerequisites
+ * on the secondaries as well. A port which isn't part of an SD group is bonded
+ * as it is, like in MPESW.
+ */
+static bool mlx5_lag_bond_check_prereq(struct mlx5_lag *ldev, u32 *filter)
+{
+	struct lag_fn *fn;
+	int i;
+
+	*filter = MLX5_LAG_FILTER_PORTS;
+	mlx5_ldev_for_each(i, 0, ldev) {
+		fn = mlx5_lag_fn(ldev, i);
+		if (fn->group_id)
+			*filter = MLX5_LAG_FILTER_ALL;
+		else if (mlx5_get_sd(fn->dev))
+			return false;
+	}
+
+	return mlx5_lag_check_prereq_filter(ldev, *filter);
 }
 
 static void mlx5_lag_assert_locked_transition(struct mlx5_lag *ldev, u32 filter)
@@ -1801,6 +1829,7 @@ static void mlx5_do_bond(struct mlx5_lag *ldev)
 	struct mlx5_core_dev *dev0;
 	struct net_device *ndev;
 	bool do_bond, roce_lag;
+	u32 filter;
 	int err;
 	int i;
 
@@ -1817,11 +1846,20 @@ static void mlx5_do_bond(struct mlx5_lag *ldev)
 
 		tracker = ldev->tracker;
 
-		do_bond = tracker.is_bonded && mlx5_lag_check_prereq(ldev);
+		do_bond = tracker.is_bonded &&
+			  mlx5_lag_bond_check_prereq(ldev, &filter);
 	}
 
 	if (do_bond && !__mlx5_lag_is_active(ldev)) {
-		bool shared_fdb = mlx5_lag_shared_fdb_supported(ldev);
+		bool has_sd = filter == MLX5_LAG_FILTER_ALL;
+		bool shared_fdb;
+
+		shared_fdb = mlx5_lag_shared_fdb_supported_filter(ldev, filter);
+		if (has_sd && !shared_fdb) {
+			mlx5_core_warn_rl(dev0,
+					  "Can't activate LAG offload, shared FDB isn't supported on all SD functions\n");
+			return;
+		}
 
 		roce_lag = mlx5_lag_is_roce_lag(ldev);
 

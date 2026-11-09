@@ -218,7 +218,6 @@ int mlx5_lag_create_vport_lag(struct mlx5_lag *ldev, u32 group_id);
 int mlx5_lag_destroy_vport_lag(struct mlx5_lag *ldev, u32 group_id);
 int mlx5_lag_create_single_fdb(struct mlx5_lag *ldev);
 void mlx5_lag_destroy_single_fdb(struct mlx5_lag *ldev);
-bool mlx5_lag_shared_fdb_supported(struct mlx5_lag *ldev);
 bool mlx5_lag_shared_fdb_supported_filter(struct mlx5_lag *ldev, u32 filter);
 #else
 static inline int mlx5_lag_shared_fdb_create(struct mlx5_lag *ldev,
@@ -250,7 +249,8 @@ static inline int mlx5_lag_create_single_fdb(struct mlx5_lag *ldev)
 }
 
 static inline void mlx5_lag_destroy_single_fdb(struct mlx5_lag *ldev) {}
-static inline bool mlx5_lag_shared_fdb_supported(struct mlx5_lag *ldev)
+static inline bool mlx5_lag_shared_fdb_supported_filter(struct mlx5_lag *ldev,
+							u32 filter)
 {
 	return false;
 }
