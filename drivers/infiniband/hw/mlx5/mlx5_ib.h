@@ -1132,6 +1132,9 @@ struct mlx5r_gvmi {
 	struct notifier_block	delay_drop_events;
 	struct mlx5_qp_table	qp_table;
 	struct mlx5_srq_table	srq_table;
+	u16			devx_whitelist_uid;
+	struct mlx5_devx_event_table	devx_event_table;
+	struct mlx5_async_ctx		async_ctx;
 };
 
 struct mlx5_ib_dev {
@@ -1189,10 +1192,7 @@ struct mlx5_ib_dev {
 	struct list_head	ib_dev_list;
 	u64			sys_image_guid;
 	struct mlx5_dm		dm;
-	u16			devx_whitelist_uid;
 	struct xarray		dct_xa;
-	struct mlx5_async_ctx   async_ctx;
-	struct mlx5_devx_event_table devx_event_table;
 	struct mlx5_var_table var_table;
 
 	struct xarray sig_mrs;

@@ -99,7 +99,7 @@ struct devx_async_event_file {
 	spinlock_t lock;
 	wait_queue_head_t poll_wait;
 	struct list_head event_list;
-	struct mlx5_ib_dev *dev;
+	struct mlx5r_gvmi *gvmi;
 	u8 omit_data:1;
 	u8 is_overflow_err:1;
 	u8 is_destroyed:1;
@@ -920,14 +920,11 @@ static bool devx_is_whitelist_cmd(struct devx_in *in)
 static int devx_get_uid(struct mlx5_ib_ucontext *c, struct devx_in *in)
 {
 	if (devx_is_whitelist_cmd(in)) {
-		struct mlx5_ib_dev *dev;
-
 		if (c->devx_uid)
 			return c->devx_uid;
 
-		dev = to_dev(c->ibucontext.device);
-		if (dev->devx_whitelist_uid)
-			return dev->devx_whitelist_uid;
+		if (c->gvmi->devx_whitelist_uid)
+			return c->gvmi->devx_whitelist_uid;
 
 		return -EOPNOTSUPP;
 	}
@@ -1540,7 +1537,7 @@ static int devx_handle_mkey_create(struct mlx5_ib_dev *dev,
 	return 0;
 }
 
-static void devx_cleanup_subscription(struct mlx5_ib_dev *dev,
+static void devx_cleanup_subscription(struct mlx5_devx_event_table *table,
 				      struct devx_event_subscription *sub)
 {
 	struct devx_event *event;
@@ -1557,8 +1554,7 @@ static void devx_cleanup_subscription(struct mlx5_ib_dev *dev,
 
 	list_del_rcu(&sub->obj_list);
 	/* check whether key level 1 for this obj_sub_list is empty */
-	event = xa_load(&dev->devx_event_table.event_xa,
-			sub->xa_key_level1);
+	event = xa_load(&table->event_xa, sub->xa_key_level1);
 	WARN_ON(!event);
 
 	xa_val_level2 = xa_load(&event->object_ids, sub->xa_key_level2);
@@ -1579,10 +1575,8 @@ static int devx_obj_cleanup(struct ib_uobject *uobject,
 	struct mlx5_devx_event_table *devx_event_table;
 	struct devx_obj *obj = uobject->object;
 	struct devx_event_subscription *sub_entry, *tmp;
-	struct mlx5_ib_dev *dev;
 	int ret;
 
-	dev = udata_to_dev(&attrs->driver_udata);
 	if (obj->flags & DEVX_OBJ_FLAGS_INDIRECT_MKEY &&
 	    xa_erase(&to_mucontext(uobject->context)->gvmi->odp_mkeys,
 		     mlx5_base_mkey(obj->mkey.key)))
@@ -1596,7 +1590,7 @@ static int devx_obj_cleanup(struct ib_uobject *uobject,
 	if (obj->flags & DEVX_OBJ_FLAGS_HW_FREED)
 		ret = 0;
 	else if (obj->flags & DEVX_OBJ_FLAGS_DCT)
-		ret = mlx5_core_destroy_dct(obj->ib_dev, mdev,
+		ret = mlx5_core_destroy_dct(obj->gvmi->dev, mdev,
 					    &obj->core_dct);
 	else if (obj->flags & DEVX_OBJ_FLAGS_CQ)
 		ret = mlx5_core_destroy_cq(mdev, &obj->core_cq);
@@ -1606,11 +1600,11 @@ static int devx_obj_cleanup(struct ib_uobject *uobject,
 	if (ret)
 		return ret;
 
-	devx_event_table = &dev->devx_event_table;
+	devx_event_table = &obj->gvmi->devx_event_table;
 
 	mutex_lock(&devx_event_table->event_xa_lock);
 	list_for_each_entry_safe(sub_entry, tmp, &obj->event_sub, obj_list)
-		devx_cleanup_subscription(dev, sub_entry);
+		devx_cleanup_subscription(devx_event_table, sub_entry);
 	mutex_unlock(&devx_event_table->event_xa_lock);
 
 	kfree(obj);
@@ -1625,7 +1619,7 @@ static void devx_cq_comp(struct mlx5_core_cq *mcq, struct mlx5_eqe *eqe)
 	struct devx_obj_event *obj_event;
 	u32 obj_id = mcq->cqn;
 
-	table = &obj->ib_dev->devx_event_table;
+	table = &obj->gvmi->devx_event_table;
 	rcu_read_lock();
 	event = xa_load(&table->event_xa, MLX5_EVENT_TYPE_COMP);
 	if (!event)
@@ -1753,7 +1747,7 @@ static int UVERBS_HANDLER(MLX5_IB_METHOD_DEVX_OBJ_CREATE)(
 
 	uobj->object = obj;
 	INIT_LIST_HEAD(&obj->event_sub);
-	obj->ib_dev = dev;
+	obj->gvmi = c->gvmi;
 	devx_obj_finalize_destroy_cmd(obj->dinbox, cmd_out, opcode, &obj_id);
 	WARN_ON(obj->dinlen > MLX5_MAX_DESTROY_INBOX_SIZE_DW * sizeof(u32));
 
@@ -1772,7 +1766,7 @@ static int UVERBS_HANDLER(MLX5_IB_METHOD_DEVX_OBJ_CREATE)(
 
 obj_destroy:
 	if (obj->flags & DEVX_OBJ_FLAGS_DCT)
-		mlx5_core_destroy_dct(obj->ib_dev, mdev, &obj->core_dct);
+		mlx5_core_destroy_dct(obj->gvmi->dev, mdev, &obj->core_dct);
 	else if (obj->flags & DEVX_OBJ_FLAGS_CQ)
 		mlx5_core_destroy_cq(mdev, &obj->core_cq);
 	else
@@ -1945,7 +1939,7 @@ static int UVERBS_HANDLER(MLX5_IB_METHOD_DEVX_ASYNC_EVENT_FD_ALLOC)(
 	if (flags & MLX5_IB_UAPI_DEVX_CR_EV_CH_FLAGS_OMIT_DATA)
 		ev_file->omit_data = 1;
 	INIT_LIST_HEAD(&ev_file->subscribed_events_list);
-	ev_file->dev = dev;
+	ev_file->gvmi = c->gvmi;
 	get_device(&dev->ib_dev.dev);
 	return 0;
 }
@@ -2223,11 +2217,11 @@ static int UVERBS_HANDLER(MLX5_IB_METHOD_DEVX_SUBSCRIBE_EVENT)(
 				MLX5_IB_ATTR_DEVX_SUBSCRIBE_EVENT_OBJ_HANDLE);
 	struct mlx5_ib_ucontext *c = rdma_udata_to_drv_context(
 		&attrs->driver_udata, struct mlx5_ib_ucontext, ibucontext);
-	struct mlx5_ib_dev *dev = to_dev(c->ibucontext.device);
 	struct ib_uobject *fd_uobj;
 	struct devx_obj *obj = NULL;
 	struct devx_async_event_file *ev_file;
-	struct mlx5_devx_event_table *devx_event_table = &dev->devx_event_table;
+	struct mlx5_devx_event_table *devx_event_table =
+		&c->gvmi->devx_event_table;
 	u16 *event_type_num_list;
 	struct devx_event_subscription *event_sub, *tmp_sub;
 	struct list_head sub_list;
@@ -2755,9 +2749,9 @@ static int devx_event_notifier(struct notifier_block *nb,
 			       unsigned long event_type, void *data)
 {
 	struct mlx5_devx_event_table *table;
-	struct mlx5_ib_dev *dev;
 	struct devx_event *event;
 	struct devx_obj_event *obj_event;
+	struct mlx5r_gvmi *gvmi;
 	u16 obj_type = 0;
 	bool is_unaffiliated;
 	u32 obj_id;
@@ -2768,8 +2762,8 @@ static int devx_event_notifier(struct notifier_block *nb,
 		return NOTIFY_OK;
 
 	table = container_of(nb, struct mlx5_devx_event_table, devx_nb.nb);
-	dev = container_of(table, struct mlx5_ib_dev, devx_event_table);
-	is_unaffiliated = is_unaffiliated_event(dev->mdev, event_type);
+	gvmi = container_of(table, struct mlx5r_gvmi, devx_event_table);
+	is_unaffiliated = is_unaffiliated_event(gvmi->mdev, event_type);
 
 	if (!is_unaffiliated)
 		obj_type = get_event_obj_type(event_type, data);
@@ -2802,44 +2796,58 @@ static int devx_event_notifier(struct notifier_block *nb,
 
 int mlx5_ib_devx_init(struct mlx5_ib_dev *dev)
 {
-	struct mlx5_devx_event_table *table = &dev->devx_event_table;
-	int uid;
+	struct mlx5_devx_event_table *table;
+	struct mlx5r_gvmi *gvmi;
+	int uid, i;
 
-	uid = mlx5_ib_devx_create(dev, dev->mdev, false, 0);
-	if (uid > 0) {
-		dev->devx_whitelist_uid = uid;
+	mlx5r_for_each_gvmi(dev, gvmi, i) {
+		uid = mlx5_ib_devx_create(dev, gvmi->mdev, false, 0);
+		if (uid <= 0)
+			continue;
+
+		table = &gvmi->devx_event_table;
+		gvmi->devx_whitelist_uid = uid;
 		xa_init(&table->event_xa);
 		mutex_init(&table->event_xa_lock);
 		MLX5_NB_INIT(&table->devx_nb, devx_event_notifier, NOTIFY_ANY);
-		mlx5_eq_notifier_register(dev->mdev, &table->devx_nb);
+		mlx5_eq_notifier_register(gvmi->mdev, &table->devx_nb);
 	}
 
 	return 0;
 }
 
-void mlx5_ib_devx_cleanup(struct mlx5_ib_dev *dev)
+static void mlx5r_devx_gvmi_cleanup(struct mlx5r_gvmi *gvmi)
 {
-	struct mlx5_devx_event_table *table = &dev->devx_event_table;
+	struct mlx5_devx_event_table *table = &gvmi->devx_event_table;
 	struct devx_event_subscription *sub, *tmp;
 	struct devx_event *event;
 	void *entry;
 	unsigned long id;
 
-	if (dev->devx_whitelist_uid) {
-		mlx5_eq_notifier_unregister(dev->mdev, &table->devx_nb);
-		mutex_lock(&dev->devx_event_table.event_xa_lock);
+	if (gvmi->devx_whitelist_uid) {
+		mlx5_eq_notifier_unregister(gvmi->mdev, &table->devx_nb);
+		mutex_lock(&table->event_xa_lock);
 		xa_for_each(&table->event_xa, id, entry) {
 			event = entry;
 			list_for_each_entry_safe(
 				sub, tmp, &event->unaffiliated_list, xa_list)
-				devx_cleanup_subscription(dev, sub);
+				devx_cleanup_subscription(table, sub);
 			kfree(entry);
 		}
-		mutex_unlock(&dev->devx_event_table.event_xa_lock);
+		mutex_unlock(&table->event_xa_lock);
 		xa_destroy(&table->event_xa);
 
-		mlx5_ib_devx_destroy(dev->mdev, dev->devx_whitelist_uid);
+		mlx5_ib_devx_destroy(gvmi->mdev, gvmi->devx_whitelist_uid);
 	}
+}
+
+void mlx5_ib_devx_cleanup(struct mlx5_ib_dev *dev)
+{
+	struct mlx5r_gvmi *gvmi;
+	int i;
+
+	mlx5r_for_each_gvmi(dev, gvmi, i)
+		mlx5r_devx_gvmi_cleanup(gvmi);
 }
 
 static void devx_async_destroy_cb(int status, struct mlx5_async_work *context)
@@ -2854,11 +2862,11 @@ static void devx_async_destroy_cb(int status, struct mlx5_async_work *context)
 	complete(&devx_out->comp);
 }
 
-static void devx_async_destroy(struct mlx5_ib_dev *dev,
+static void devx_async_destroy(struct mlx5_async_ctx *async_ctx,
 			       struct mlx5_async_cmd *cmd)
 {
 	init_completion(&cmd->comp);
-	cmd->err = mlx5_cmd_exec_cb(&dev->async_ctx, cmd->in, cmd->in_size,
+	cmd->err = mlx5_cmd_exec_cb(async_ctx, cmd->in, cmd->in_size,
 				    &cmd->out, sizeof(cmd->out),
 				    devx_async_destroy_cb, &cmd->cb_work);
 }
@@ -2874,8 +2882,7 @@ void mlx5_ib_ufile_hw_cleanup(struct ib_uverbs_file *ufile)
 {
 	struct mlx5_async_cmd *async_cmd;
 	struct ib_ucontext *ucontext = ufile->ucontext;
-	struct ib_device *device = ucontext->device;
-	struct mlx5_ib_dev *dev = to_dev(device);
+	struct mlx5r_gvmi *gvmi = to_mucontext(ucontext)->gvmi;
 	struct ib_uobject *uobject;
 	struct devx_obj *obj;
 	int head = 0;
@@ -2907,7 +2914,8 @@ void mlx5_ib_ufile_hw_cleanup(struct ib_uverbs_file *ufile)
 		async_cmd[tail % MAX_ASYNC_CMDS].in_size = obj->dinlen;
 		async_cmd[tail % MAX_ASYNC_CMDS].uobject = uobject;
 
-		devx_async_destroy(dev, &async_cmd[tail % MAX_ASYNC_CMDS]);
+		devx_async_destroy(&gvmi->async_ctx,
+				   &async_cmd[tail % MAX_ASYNC_CMDS]);
 		tail++;
 
 		if (tail - head == MAX_ASYNC_CMDS) {
@@ -3154,8 +3162,9 @@ static void devx_async_event_destroy_uobj(struct ib_uobject *uobj,
 		container_of(uobj, struct devx_async_event_file,
 			     uobj);
 	struct devx_event_subscription *event_sub, *event_sub_tmp;
+	struct mlx5_devx_event_table *table = &ev_file->gvmi->devx_event_table;
 	struct devx_async_event_data *entry, *tmp;
-	struct mlx5_ib_dev *dev = ev_file->dev;
+	struct mlx5_ib_dev *dev = ev_file->gvmi->dev;
 	LIST_HEAD(tmp_list);
 
 	spin_lock_irq(&ev_file->lock);
@@ -3183,16 +3192,16 @@ static void devx_async_event_destroy_uobj(struct ib_uobject *uobj,
 		kfree(entry);
 	}
 
-	mutex_lock(&dev->devx_event_table.event_xa_lock);
+	mutex_lock(&table->event_xa_lock);
 	/* delete the subscriptions which are related to this FD */
 	list_for_each_entry_safe(event_sub, event_sub_tmp,
 				 &ev_file->subscribed_events_list, file_list) {
-		devx_cleanup_subscription(dev, event_sub);
+		devx_cleanup_subscription(table, event_sub);
 		list_del_rcu(&event_sub->file_list);
 		/* subscription may not be used by the read API any more */
 		call_rcu(&event_sub->rcu, devx_free_subscription);
 	}
-	mutex_unlock(&dev->devx_event_table.event_xa_lock);
+	mutex_unlock(&table->event_xa_lock);
 
 	put_device(&dev->ib_dev.dev);
 };
