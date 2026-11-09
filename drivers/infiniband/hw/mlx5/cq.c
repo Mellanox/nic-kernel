@@ -1197,6 +1197,9 @@ int mlx5_ib_create_user_cq(struct ib_cq *ibcq,
 	int vector = attr->comp_vector;
 	struct mlx5_ib_dev *dev = to_dev(ibdev);
 	struct mlx5_ib_cq *cq = to_mcq(ibcq);
+	struct mlx5_ib_ucontext *context =
+		rdma_udata_to_drv_context(udata, struct mlx5_ib_ucontext,
+					  ibucontext);
 	u32 out[MLX5_ST_SZ_DW(create_cq_out)];
 	int index;
 	int inlen;
@@ -1207,7 +1210,7 @@ int mlx5_ib_create_user_cq(struct ib_cq *ibcq,
 	int err;
 	u64 max_cq_entries;
 
-	cq->mdev = dev->mdev;
+	cq->gvmi = context->gvmi;
 	max_cq_entries = MLX5_CAP_GEN_LOGSZ_U64(cq_to_mdev(cq), log_max_cq_sz);
 
 	if (attr->cqe > max_cq_entries)
@@ -1301,7 +1304,7 @@ int mlx5_ib_create_cq(struct ib_cq *ibcq, const struct ib_cq_init_attr *attr,
 	int err;
 	u64 max_cq_entries;
 
-	cq->mdev = dev->mdev;
+	cq->gvmi = &dev->gvmi[0];
 	max_cq_entries = MLX5_CAP_GEN_LOGSZ_U64(cq_to_mdev(cq), log_max_cq_sz);
 
 	if (attr->cqe > max_cq_entries)

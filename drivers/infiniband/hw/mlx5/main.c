@@ -2219,8 +2219,8 @@ static int mlx5_ib_alloc_ucontext(struct ib_ucontext *uctx,
 	struct mlx5_ib_alloc_ucontext_req_v2 req;
 	struct mlx5_ib_alloc_ucontext_resp resp = {};
 	struct mlx5_ib_ucontext *context = to_mucontext(uctx);
-	struct mlx5_core_dev *mdev = uctx_to_mdev(context);
 	struct mlx5_bfreg_info *bfregi;
+	struct mlx5_core_dev *mdev;
 	int ver;
 	int err;
 	size_t min_req_v2 = offsetof(struct mlx5_ib_alloc_ucontext_req_v2,
@@ -2230,6 +2230,9 @@ static int mlx5_ib_alloc_ucontext(struct ib_ucontext *uctx,
 
 	if (!dev->ib_active)
 		return -EAGAIN;
+
+	context->gvmi = &dev->gvmi[0];
+	mdev = uctx_to_mdev(context);
 
 	if (udata->inlen == sizeof(struct mlx5_ib_alloc_ucontext_req))
 		ver = 0;
@@ -2812,6 +2815,7 @@ static int mlx5_ib_mmap(struct ib_ucontext *ibcontext, struct vm_area_struct *vm
 
 static int mlx5_ib_alloc_pd(struct ib_pd *ibpd, struct ib_udata *udata)
 {
+	struct mlx5_ib_dev *dev = to_dev(ibpd->device);
 	struct mlx5_ib_pd *pd = to_mpd(ibpd);
 	struct mlx5_ib_alloc_pd_resp resp = {};
 	int err;
@@ -2822,6 +2826,7 @@ static int mlx5_ib_alloc_pd(struct ib_pd *ibpd, struct ib_udata *udata)
 		udata, struct mlx5_ib_ucontext, ibucontext);
 
 	uid = context ? context->devx_uid : 0;
+	pd->gvmi = context ? context->gvmi : &dev->gvmi[0];
 	MLX5_SET(alloc_pd_in, in, opcode, MLX5_CMD_OP_ALLOC_PD);
 	MLX5_SET(alloc_pd_in, in, uid, uid);
 	err = mlx5_cmd_exec_inout(pd_to_mdev(pd), alloc_pd, in, out);
