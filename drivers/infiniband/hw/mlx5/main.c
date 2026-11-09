@@ -4561,6 +4561,7 @@ static void mlx5_ib_stage_init_cleanup(struct mlx5_ib_dev *dev)
 static int mlx5_ib_stage_init_init(struct mlx5_ib_dev *dev)
 {
 	struct mlx5_core_dev *mdev = dev->mdev;
+	struct mlx5r_gvmi *gvmi;
 	int err, i;
 
 	dev->ib_dev.node_type = RDMA_NODE_IB_CA;
@@ -4618,9 +4619,11 @@ static int mlx5_ib_stage_init_init(struct mlx5_ib_dev *dev)
 	if (err)
 		goto err_mp;
 
-	err = pcim_p2pdma_init(mdev->pdev);
-	if (err && err != -EOPNOTSUPP)
-		goto err_dd;
+	mlx5r_for_each_gvmi(dev, gvmi, i) {
+		err = pcim_p2pdma_init(gvmi->mdev->pdev);
+		if (err && err != -EOPNOTSUPP)
+			goto err_dd;
+	}
 
 	mlx5_cmd_init_async_ctx(mdev, &dev->async_ctx);
 
@@ -5202,6 +5205,14 @@ void __mlx5_ib_remove(struct mlx5_ib_dev *dev,
 	ib_dealloc_device(&dev->ib_dev);
 }
 
+void mlx5r_init_single_gvmi(struct mlx5_ib_dev *dev,
+			    struct mlx5_core_dev *mdev)
+{
+	dev->gvmi[0].dev = dev;
+	dev->gvmi[0].mdev = mdev;
+	dev->num_gvmis = 1;
+}
+
 int __mlx5_ib_add(struct mlx5_ib_dev *dev,
 		  const struct mlx5_ib_profile *profile)
 {
@@ -5433,6 +5444,7 @@ static struct ib_device *mlx5_ib_add_sub_dev(struct ib_device *parent,
 
 	mplane->ib_dev.type = type;
 	mplane->mdev = mparent->mdev;
+	mlx5r_init_single_gvmi(mplane, mlx5r_primary_mdev(mparent));
 	mplane->num_ports = mparent->num_plane;
 	mplane->sub_dev_name = name;
 	mplane->ib_dev.phys_port_cnt = mplane->num_ports;
@@ -5552,6 +5564,7 @@ static int mlx5r_probe(struct auxiliary_device *adev,
 	}
 
 	dev->mdev = mdev;
+	mlx5r_init_single_gvmi(dev, mdev);
 	dev->num_ports = num_ports;
 	dev->ib_dev.phys_port_cnt = num_ports;
 

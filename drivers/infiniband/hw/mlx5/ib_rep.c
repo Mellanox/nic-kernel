@@ -203,6 +203,7 @@ mlx5_ib_vport_rep_load(struct mlx5_core_dev *mdev, struct mlx5_eswitch_rep *rep)
 	vport_index = rep->vport_index;
 	ibdev->port[vport_index].rep = rep;
 	ibdev->mdev = lag_master;
+	mlx5r_init_single_gvmi(ibdev, lag_master);
 	ibdev->num_ports = num_ports;
 	ibdev->ib_dev.phys_port_cnt = num_ports;
 	ret = ib_device_set_netdev(&ibdev->ib_dev,
