@@ -192,6 +192,7 @@ static int mlx5_ib_read_counters(struct ib_counters *counters,
 	}
 
 	mread_attr.hw_cntrs_hndl = mcounters->hw_cntrs_hndl;
+	mread_attr.gvmi = mcounters->gvmi;
 	mread_attr.flags = read_attr->flags;
 	ret = mcounters->read_counters(counters->device, &mread_attr);
 	if (ret)
@@ -217,7 +218,7 @@ static int mlx5_ib_destroy_counters(struct ib_counters *counters)
 
 	mlx5_ib_counters_clear_description(counters);
 	if (mcounters->hw_cntrs_hndl)
-		mlx5_fc_destroy(to_dev(counters->device)->mdev,
+		mlx5_fc_destroy(mcounters->gvmi->mdev,
 				mcounters->hw_cntrs_hndl);
 	return 0;
 }
@@ -1105,9 +1106,8 @@ static int read_flow_counters(struct ib_device *ibdev,
 			      struct mlx5_read_counters_attr *read_attr)
 {
 	struct mlx5_fc *fc = read_attr->hw_cntrs_hndl;
-	struct mlx5_ib_dev *dev = to_dev(ibdev);
 
-	return mlx5_fc_query(dev->mdev, fc,
+	return mlx5_fc_query(read_attr->gvmi->mdev, fc,
 			     &read_attr->out[IB_COUNTER_PACKETS],
 			     &read_attr->out[IB_COUNTER_BYTES]);
 }
@@ -1150,13 +1150,18 @@ static int counters_set_description(
 
 #define MAX_COUNTERS_NUM (USHRT_MAX / (sizeof(u32) * 2))
 int mlx5_ib_flow_counters_set_data(struct ib_counters *ibcounters,
+				   struct mlx5r_gvmi *gvmi,
 				   struct mlx5_ib_create_flow *ucmd)
 {
 	struct mlx5_ib_mcounters *mcounters = to_mcounters(ibcounters);
 	struct mlx5_ib_flow_counters_data *cntrs_data = NULL;
 	struct mlx5_ib_flow_counters_desc *desc_data = NULL;
 	bool hw_hndl = false;
+	struct mlx5_fc *fc;
 	int ret = 0;
+
+	if (mcounters->hw_cntrs_hndl && mcounters->gvmi != gvmi)
+		return -EOPNOTSUPP;
 
 	if (ucmd && ucmd->ncounters_data != 0) {
 		cntrs_data = ucmd->data;
@@ -1176,12 +1181,13 @@ int mlx5_ib_flow_counters_set_data(struct ib_counters *ibcounters,
 	}
 
 	if (!mcounters->hw_cntrs_hndl) {
-		mcounters->hw_cntrs_hndl = mlx5_fc_create(
-			to_dev(ibcounters->device)->mdev, false);
-		if (IS_ERR(mcounters->hw_cntrs_hndl)) {
-			ret = PTR_ERR(mcounters->hw_cntrs_hndl);
+		fc = mlx5_fc_create(gvmi->mdev, false);
+		if (IS_ERR(fc)) {
+			ret = PTR_ERR(fc);
 			goto free;
 		}
+		mcounters->hw_cntrs_hndl = fc;
+		mcounters->gvmi = gvmi;
 		hw_hndl = true;
 	}
 
@@ -1209,8 +1215,7 @@ int mlx5_ib_flow_counters_set_data(struct ib_counters *ibcounters,
 
 free_hndl:
 	if (hw_hndl) {
-		mlx5_fc_destroy(to_dev(ibcounters->device)->mdev,
-				mcounters->hw_cntrs_hndl);
+		mlx5_fc_destroy(gvmi->mdev, mcounters->hw_cntrs_hndl);
 		mcounters->hw_cntrs_hndl = NULL;
 	}
 free:
