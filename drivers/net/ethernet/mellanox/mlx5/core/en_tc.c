@@ -4401,12 +4401,13 @@ static bool is_peer_flow_needed(struct mlx5e_tc_flow *flow, bool *is_sd)
 	bool act_is_encap = !!(attr->action &
 			       MLX5_FLOW_CONTEXT_ACTION_PACKET_REFORMAT);
 	bool esw_paired = mlx5_devcom_comp_is_ready(esw_attr->in_mdev->priv.eswitch->devcom);
+	bool is_sriov;
 
 	if (!esw_paired)
 		return false;
 
-	if ((mlx5_lag_is_sriov(esw_attr->in_mdev) ||
-	     mlx5_lag_is_multipath(esw_attr->in_mdev)) &&
+	is_sriov = mlx5_lag_is_sriov(esw_attr->in_mdev);
+	if ((is_sriov || mlx5_lag_is_multipath(esw_attr->in_mdev)) &&
 	    (is_rep_ingress || act_is_encap))
 		return true;
 
@@ -4415,7 +4416,8 @@ static bool is_peer_flow_needed(struct mlx5e_tc_flow *flow, bool *is_sd)
 
 	if (mlx5_lag_is_sd(esw_attr->in_mdev) &&
 	    !mlx5_sd_is_primary(esw_attr->in_mdev)) {
-		if (!mlx5_lag_is_mpesw(mlx5_sd_get_primary(esw_attr->in_mdev)))
+		if (!is_sriov &&
+		    !mlx5_lag_is_mpesw(mlx5_sd_get_primary(esw_attr->in_mdev)))
 			*is_sd = true;
 		return true;
 	}
