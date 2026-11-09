@@ -50,6 +50,7 @@ struct mlx5_devcom_comp_dev {
 	struct mlx5_devcom_dev *devc;
 	void __rcu *data;
 	int index;
+	struct kref ref;
 };
 
 static bool devcom_dev_exists(struct mlx5_core_dev *dev)
@@ -178,6 +179,7 @@ devcom_alloc_comp_dev(struct mlx5_devcom_dev *devc,
 	devcom->devc = devc;
 	devcom->comp = comp;
 	rcu_assign_pointer(devcom->data, data);
+	kref_init(&devcom->ref);
 
 	down_write(&comp->sem);
 	list_add_tail(&devcom->list, &comp->comp_dev_list_head);
@@ -185,6 +187,19 @@ devcom_alloc_comp_dev(struct mlx5_devcom_dev *devc,
 	up_write(&comp->sem);
 
 	return devcom;
+}
+
+static void
+devcom_comp_dev_release(struct kref *ref)
+{
+	struct mlx5_devcom_comp_dev *devcom;
+	struct mlx5_devcom_comp *comp;
+
+	devcom = container_of(ref, struct mlx5_devcom_comp_dev, ref);
+	comp = devcom->comp;
+
+	kfree(devcom);
+	kref_put(&comp->ref, mlx5_devcom_comp_release);
 }
 
 static void
@@ -199,8 +214,9 @@ devcom_free_comp_dev(struct mlx5_devcom_comp_dev *devcom)
 
 	ida_free(&comp->index_ida, devcom->index);
 	kref_put(&devcom->devc->ref, mlx5_devcom_dev_release);
-	kfree(devcom);
-	kref_put(&comp->ref, mlx5_devcom_comp_release);
+	devcom->devc = NULL;
+	RCU_INIT_POINTER(devcom->data, NULL);
+	kref_put(&devcom->ref, devcom_comp_dev_release);
 }
 
 static bool
@@ -292,6 +308,23 @@ void mlx5_devcom_unregister_component(struct mlx5_devcom_comp_dev *devcom)
 		return;
 
 	devcom_free_comp_dev(devcom);
+}
+
+/* The caller must ensure @devcom isn't unregistered concurrently. */
+struct mlx5_devcom_comp_dev *
+mlx5_devcom_comp_dev_get(struct mlx5_devcom_comp_dev *devcom)
+{
+	if (devcom)
+		kref_get(&devcom->ref);
+	return devcom;
+}
+
+void mlx5_devcom_comp_dev_put(struct mlx5_devcom_comp_dev *devcom)
+{
+	if (!devcom)
+		return;
+
+	kref_put(&devcom->ref, devcom_comp_dev_release);
 }
 
 int mlx5_devcom_comp_get_size(struct mlx5_devcom_comp_dev *devcom)
