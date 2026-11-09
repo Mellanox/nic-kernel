@@ -2304,11 +2304,15 @@ static void mlx5_lag_update_tracker_speed(struct lag_tracker *tracker,
 int mlx5_lag_query_bond_speed(struct mlx5_core_dev *mdev, u32 *speed)
 {
 	struct mlx5_lag *ldev;
+	struct lag_fn *fn;
 	int ret = 0;
 
 	rcu_read_lock();
 	ldev = mlx5_lag_dev_rcu(mdev);
-	if (!ldev) {
+	fn = ldev ? mlx5_lag_fn_by_dev(ldev, mdev) : NULL;
+	/* A device without a function is on its way out of the ldev. */
+	if (!fn ||
+	    (mlx5_lag_fn_group_id(fn) && !__mlx5_lag_is_active(ldev))) {
 		ret = -ENODEV;
 		goto unlock;
 	}
