@@ -1487,8 +1487,8 @@ static void devx_obj_prep_destroy_cmd(struct devx_in *in, void *din,
 }
 
 static int devx_handle_mkey_indirect(struct devx_obj *obj,
-				     struct mlx5_ib_dev *dev, void *out,
-				     u8 mkey_7_0)
+				     struct mlx5_ib_ucontext *c,
+				     void *out, u8 mkey_7_0)
 {
 	struct mlx5_ib_mkey *mkey = &obj->mkey;
 
@@ -1498,7 +1498,7 @@ static int devx_handle_mkey_indirect(struct devx_obj *obj,
 	mkey->type = MLX5_MKEY_INDIRECT_DEVX;
 	init_waitqueue_head(&mkey->wait);
 
-	return mlx5r_store_odp_mkey(dev, mkey);
+	return mlx5r_store_odp_mkey(&c->gvmi->odp_mkeys, mkey);
 }
 
 static int devx_handle_mkey_create(struct mlx5_ib_dev *dev,
@@ -1584,7 +1584,7 @@ static int devx_obj_cleanup(struct ib_uobject *uobject,
 
 	dev = udata_to_dev(&attrs->driver_udata);
 	if (obj->flags & DEVX_OBJ_FLAGS_INDIRECT_MKEY &&
-	    xa_erase(&obj->ib_dev->odp_mkeys,
+	    xa_erase(&to_mucontext(uobject->context)->gvmi->odp_mkeys,
 		     mlx5_base_mkey(obj->mkey.key)))
 		/*
 		 * The pagefault_single_data_segment() does commands against
@@ -1764,7 +1764,7 @@ static int UVERBS_HANDLER(MLX5_IB_METHOD_DEVX_OBJ_CREATE)(
 	obj->obj_id = get_enc_obj_id(opcode | obj_type << 16, obj_id);
 
 	if (obj->flags & DEVX_OBJ_FLAGS_INDIRECT_MKEY) {
-		err = devx_handle_mkey_indirect(obj, dev, cmd_out, mkey_7_0);
+		err = devx_handle_mkey_indirect(obj, c, cmd_out, mkey_7_0);
 		if (err)
 			goto obj_destroy;
 	}

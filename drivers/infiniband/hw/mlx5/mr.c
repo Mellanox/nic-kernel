@@ -112,9 +112,9 @@ static int mlx5_ib_create_mkey(struct mlx5_ib_dev *dev,
 	return ret;
 }
 
-static int destroy_mkey(struct mlx5_ib_dev *dev, struct mlx5_ib_mr *mr)
+static int destroy_mkey(struct mlx5_ib_mr *mr)
 {
-	WARN_ON(xa_load(&dev->odp_mkeys, mlx5_base_mkey(mr->mmkey.key)));
+	WARN_ON(xa_load(&mr->gvmi->odp_mkeys, mlx5_base_mkey(mr->mmkey.key)));
 
 	return mlx5_core_destroy_mkey(mr_to_mdev(mr),
 				      mr->mmkey.key);
@@ -834,7 +834,7 @@ static struct ib_mr *create_user_odp_mr(struct ib_pd *pd, u64 start, u64 length,
 	if (!IS_ENABLED(CONFIG_INFINIBAND_ON_DEMAND_PAGING))
 		return ERR_PTR(-EOPNOTSUPP);
 
-	err = mlx5r_odp_create_eq(dev, &dev->odp_pf_eq);
+	err = mlx5r_odp_create_eq(pd);
 	if (err)
 		return ERR_PTR(err);
 	if (!start && length == U64_MAX) {
@@ -869,7 +869,7 @@ static struct ib_mr *create_user_odp_mr(struct ib_pd *pd, u64 start, u64 length,
 	xa_init(&mr->implicit_children);
 
 	odp->private = mr;
-	err = mlx5r_store_odp_mkey(dev, &mr->mmkey);
+	err = mlx5r_store_odp_mkey(&mr->gvmi->odp_mkeys, &mr->mmkey);
 	if (err)
 		goto err_dereg_mr;
 
@@ -1137,11 +1137,11 @@ reg_user_mr_dmabuf(struct ib_pd *pd, struct device *dma_device,
 	}
 
 	if (!pinned_mode) {
-		err = mlx5r_odp_create_eq(dev, &dev->odp_pf_eq);
+		err = mlx5r_odp_create_eq(pd);
 		if (err)
 			goto err_dereg_mr;
 
-		err = mlx5r_store_odp_mkey(dev, &mr->mmkey);
+		err = mlx5r_store_odp_mkey(&mr->gvmi->odp_mkeys, &mr->mmkey);
 		if (err)
 			goto err_dereg_mr;
 	} else {
@@ -1590,7 +1590,6 @@ static int mlx5r_handle_mkey_cleanup(struct mlx5_ib_mr *mr)
 {
 	bool is_odp_dma_buf = is_dmabuf_mr(mr) &&
 			      !to_ib_umem_dmabuf(mr->umem)->pinned;
-	struct mlx5_ib_dev *dev = to_dev(mr->ibmr.device);
 	bool is_odp = is_odp_mr(mr);
 	int ret;
 
@@ -1605,7 +1604,7 @@ static int mlx5r_handle_mkey_cleanup(struct mlx5_ib_mr *mr)
 		if (mr->revoked && mr->ibmr.frmr.pool)
 			return 0;
 
-		ret = destroy_mkey(dev, mr);
+		ret = destroy_mkey(mr);
 		if (!ret && mr->ibmr.frmr.pool)
 			ib_frmr_pool_drop(&mr->ibmr);
 		return ret;
@@ -1624,7 +1623,7 @@ static int mlx5r_handle_mkey_cleanup(struct mlx5_ib_mr *mr)
 	if (is_odp_dma_buf)
 		dma_resv_lock(to_ib_umem_dmabuf(mr->umem)->attach->dmabuf->resv,
 			      NULL);
-	ret = destroy_mkey(dev, mr);
+	ret = destroy_mkey(mr);
 	if (is_odp) {
 		if (!ret)
 			to_ib_umem_odp(mr->umem)->private = NULL;
@@ -1658,7 +1657,7 @@ static int __mlx5_ib_dereg_mr(struct ib_mr *ibmr)
 	 */
 	if (IS_ENABLED(CONFIG_INFINIBAND_ON_DEMAND_PAGING) &&
 	    refcount_read(&mr->mmkey.usecount) != 0 &&
-	    xa_erase(&mr_to_dev(mr)->odp_mkeys, mlx5_base_mkey(mr->mmkey.key)))
+	    xa_erase(&mr->gvmi->odp_mkeys, mlx5_base_mkey(mr->mmkey.key)))
 		mlx5r_deref_wait_odp_mkey(&mr->mmkey);
 
 	if (ibmr->type == IB_MR_TYPE_INTEGRITY) {
@@ -1918,7 +1917,7 @@ static int mlx5_alloc_integrity_descs(struct ib_pd *pd, struct mlx5_ib_mr *mr,
 	return 0;
 
 err_free_descs:
-	destroy_mkey(dev, mr);
+	destroy_mkey(mr);
 	mlx5_free_priv_descs(mr);
 err_free_mtt_mr:
 	mlx5_ib_dereg_mr(&mr->mtt_mr->ibmr, NULL);
@@ -2066,7 +2065,8 @@ int mlx5_ib_alloc_mw(struct ib_mw *ibmw, struct ib_udata *udata)
 	}
 
 	if (IS_ENABLED(CONFIG_INFINIBAND_ON_DEMAND_PAGING)) {
-		err = mlx5r_store_odp_mkey(dev, &mw->mmkey);
+		err = mlx5r_store_odp_mkey(&to_mpd(ibmw->pd)->gvmi->odp_mkeys,
+					   &mw->mmkey);
 		if (err)
 			goto free_mkey;
 	}
@@ -2083,11 +2083,11 @@ free:
 
 int mlx5_ib_dealloc_mw(struct ib_mw *mw)
 {
-	struct mlx5_ib_dev *dev = to_dev(mw->device);
 	struct mlx5_ib_mw *mmw = to_mmw(mw);
 
 	if (IS_ENABLED(CONFIG_INFINIBAND_ON_DEMAND_PAGING) &&
-	    xa_erase(&dev->odp_mkeys, mlx5_base_mkey(mmw->mmkey.key)))
+	    xa_erase(&to_mpd(mw->pd)->gvmi->odp_mkeys,
+		     mlx5_base_mkey(mmw->mmkey.key)))
 		/*
 		 * pagefault_single_data_segment() may be accessing mmw
 		 * if the user bound an ODP MR to this MW.
