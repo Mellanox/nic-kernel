@@ -404,7 +404,7 @@ static struct mlx5_lag *mlx5_lag_dev_alloc(struct mlx5_core_dev *dev)
 	INIT_WORK(&ldev->speed_update_work, mlx5_mpesw_speed_update_work);
 	INIT_WORK(&ldev->sd_activate_work, mlx5_lag_sd_activate_work);
 
-	if (!mlx5_sd_is_supported(dev) && !ldev->virt_lag) {
+	if (!ldev->virt_lag) {
 		ldev->nb.notifier_call = mlx5_lag_netdev_event;
 		write_pnet(&ldev->net, mlx5_core_net(dev));
 		if (register_netdevice_notifier_net(read_pnet(&ldev->net),
