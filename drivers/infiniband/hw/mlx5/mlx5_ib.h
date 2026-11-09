@@ -259,6 +259,11 @@ struct mlx5_ib_flow_handler {
 	struct ib_counters		*ibcounters;
 	struct mlx5_ib_dev		*dev;
 	struct mlx5_ib_flow_matcher	*flow_matcher;
+	struct mlx5_flow_table		*sd_goto_alias_ft;
+	u32				sd_alias_id;
+	struct mlx5_flow_table		*sd_ft;
+	struct mlx5_flow_group		*sd_fg;
+	struct mlx5_flow_handle		*sd_rule;
 };
 
 struct mlx5_ib_flow_matcher {
@@ -1017,6 +1022,7 @@ struct mlx5_dm {
 
 struct mlx5_read_counters_attr {
 	struct mlx5_fc *hw_cntrs_hndl;
+	struct mlx5r_gvmi *gvmi;
 	u64 *out;
 	u32 flags;
 };
@@ -1031,6 +1037,7 @@ struct mlx5_ib_mcounters {
 	/* number of counters supported for this counters type */
 	u32 counters_num;
 	struct mlx5_fc *hw_cntrs_hndl;
+	struct mlx5r_gvmi *gvmi;
 	/* read function for this counters type */
 	int (*read_counters)(struct ib_device *ibdev,
 			     struct mlx5_read_counters_attr *read_attr);
