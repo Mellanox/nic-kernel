@@ -1485,8 +1485,15 @@ mlx5e_vport_uplink_rep_load(struct mlx5_core_dev *dev, struct mlx5_eswitch_rep *
 	int err;
 
 	netdev = mlx5_uplink_netdev_get(dev);
-	if (!netdev)
+	if (!netdev) {
+		/* An SD secondary shares the primary's uplink. The primary
+		 * may get its netdev later. Set up bridge offload for the
+		 * VF and SF representors in either case.
+		 */
+		if (mlx5_get_sd(dev))
+			mlx5e_rep_bridge_init(dev);
 		return 0;
+	}
 
 	/* must not use netdev_priv(netdev), it might not be initialized yet */
 	rpriv->netdev = netdev;
@@ -1621,6 +1628,9 @@ mlx5e_vport_rep_unload(struct mlx5_eswitch_rep *rep)
 	void *ppriv;
 
 	if (!netdev) {
+		/* See mlx5e_vport_uplink_rep_load(). */
+		if (rep->vport == MLX5_VPORT_UPLINK)
+			mlx5e_rep_bridge_cleanup(rep->esw->dev);
 		ppriv = rpriv;
 		goto free_ppriv;
 	}
