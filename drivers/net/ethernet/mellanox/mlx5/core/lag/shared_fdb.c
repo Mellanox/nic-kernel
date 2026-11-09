@@ -41,12 +41,6 @@ bool mlx5_lag_shared_fdb_supported_filter(struct mlx5_lag *ldev, u32 filter)
 	return ret;
 }
 
-bool mlx5_lag_shared_fdb_supported(struct mlx5_lag *ldev)
-{
-	return mlx5_lag_shared_fdb_supported_filter(ldev,
-						    MLX5_LAG_FILTER_PORTS);
-}
-
 static int mlx5_lag_create_single_fdb_filter(struct mlx5_lag *ldev, u32 filter)
 {
 	int master_idx = mlx5_lag_get_dev_index_by_seq_filter(ldev, MLX5_LAG_P1,
