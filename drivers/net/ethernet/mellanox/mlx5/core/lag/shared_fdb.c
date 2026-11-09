@@ -230,6 +230,45 @@ static void mlx5_self_controller_set(struct mlx5_lag *ldev, u32 filter)
 	}
 }
 
+static int mlx5_lag_shared_fdb_activate(struct mlx5_lag *ldev,
+					struct lag_tracker *tracker,
+					enum mlx5_lag_mode mode, u32 filter,
+					struct mlx5_core_dev *master)
+{
+	struct lag_fn *fn;
+	int err, i;
+
+	if (filter == MLX5_LAG_FILTER_PORTS || filter == MLX5_LAG_FILTER_ALL)
+		return mlx5_activate_lag(ldev, tracker, mode, true);
+
+	err = mlx5_lag_create_single_fdb_filter(ldev, filter);
+	if (err)
+		return err;
+
+	mlx5_lag_for_each(i, 0, ldev, filter) {
+		fn = mlx5_lag_fn(ldev, i);
+		fn->sd_fdb_active = true;
+	}
+	BLOCKING_INIT_NOTIFIER_HEAD(&master->priv.lag_nh);
+	return 0;
+}
+
+static int mlx5_lag_shared_fdb_deactivate(struct mlx5_lag *ldev, u32 filter)
+{
+	struct lag_fn *fn;
+	int i;
+
+	if (filter == MLX5_LAG_FILTER_PORTS || filter == MLX5_LAG_FILTER_ALL)
+		return mlx5_deactivate_lag(ldev);
+
+	mlx5_lag_for_each(i, 0, ldev, filter) {
+		fn = mlx5_lag_fn(ldev, i);
+		fn->sd_fdb_active = false;
+	}
+	mlx5_lag_destroy_single_fdb_filter(ldev, filter);
+	return 0;
+}
+
 /**
  * mlx5_lag_shared_fdb_create - Create shared FDB LAG
  * @ldev: LAG device
@@ -254,9 +293,7 @@ int mlx5_lag_shared_fdb_create(struct mlx5_lag *ldev,
 	int idx = mlx5_lag_get_dev_index_by_seq_filter(ldev, MLX5_LAG_P1,
 						       filter);
 	struct mlx5_core_dev *dev0;
-	struct lag_fn *fn;
 	int err;
-	int i;
 
 	if (idx < 0)
 		return -EINVAL;
@@ -265,27 +302,18 @@ int mlx5_lag_shared_fdb_create(struct mlx5_lag *ldev,
 
 	mlx5_lag_remove_devices_filter(ldev, filter);
 
-	if (filter == MLX5_LAG_FILTER_PORTS || filter == MLX5_LAG_FILTER_ALL) {
-		err = mlx5_activate_lag(ldev, tracker, mode, true);
-		if (err) {
+	err = mlx5_lag_shared_fdb_activate(ldev, tracker, mode, filter, dev0);
+	if (err) {
+		if (filter == MLX5_LAG_FILTER_PORTS ||
+		    filter == MLX5_LAG_FILTER_ALL)
 			mlx5_core_warn(dev0,
 				       "Failed to create LAG in shared FDB mode (%d)\n",
 				       err);
-			goto err_add_devices;
-		}
-	} else {
-		err = mlx5_lag_create_single_fdb_filter(ldev, group_id);
-		if (err) {
+		else
 			mlx5_core_warn(dev0,
 				       "Failed to create SD shared FDB (%d)\n",
 				       err);
-			goto err_add_devices;
-		}
-		mlx5_lag_for_each(i, 0, ldev, filter) {
-			fn = mlx5_lag_fn(ldev, i);
-			fn->sd_fdb_active = true;
-		}
-		BLOCKING_INIT_NOTIFIER_HEAD(&dev0->priv.lag_nh);
+		goto err_add_devices;
 	}
 
 	mlx5_lag_rescan_dev_locked(ldev, dev0, true);
@@ -304,16 +332,9 @@ int mlx5_lag_shared_fdb_create(struct mlx5_lag *ldev,
 
 err_rescan_drivers:
 	mlx5_lag_rescan_dev_locked(ldev, dev0, false);
-	if (filter == MLX5_LAG_FILTER_PORTS || filter == MLX5_LAG_FILTER_ALL) {
-		mlx5_deactivate_lag(ldev);
-	} else {
-		mlx5_lag_for_each(i, 0, ldev, filter) {
-			fn = mlx5_lag_fn(ldev, i);
-			fn->sd_fdb_active = false;
-		}
-		mlx5_lag_destroy_single_fdb_filter(ldev, group_id);
+	mlx5_lag_shared_fdb_deactivate(ldev, filter);
+	if (filter != MLX5_LAG_FILTER_PORTS && filter != MLX5_LAG_FILTER_ALL)
 		mlx5_lag_unload_reps_from_locked(ldev, filter);
-	}
 err_add_devices:
 	mlx5_lag_add_devices_filter(ldev, filter);
 	mlx5_lag_reload_ib_reps_from_locked(ldev, 0, filter, true);
@@ -338,26 +359,17 @@ static void mlx5_self_controller_reset(struct mlx5_lag *ldev, u32 filter)
 void mlx5_lag_shared_fdb_destroy(struct mlx5_lag *ldev, u32 group_id)
 {
 	u32 filter = group_id ? group_id : MLX5_LAG_FILTER_ALL;
-	struct lag_fn *fn;
 	int err;
-	int i;
 
 	mlx5_self_controller_reset(ldev, filter);
 
 	mlx5_lag_remove_devices_filter(ldev, filter);
 
-	if (filter == MLX5_LAG_FILTER_PORTS || filter == MLX5_LAG_FILTER_ALL) {
-		err = mlx5_deactivate_lag(ldev);
-		if (err)
-			return;
-	} else {
-		mlx5_lag_for_each(i, 0, ldev, filter) {
-			fn = mlx5_lag_fn(ldev, i);
-			fn->sd_fdb_active = false;
-		}
-		mlx5_lag_destroy_single_fdb_filter(ldev, group_id);
+	err = mlx5_lag_shared_fdb_deactivate(ldev, filter);
+	if (err)
+		return;
+	if (filter != MLX5_LAG_FILTER_PORTS && filter != MLX5_LAG_FILTER_ALL)
 		mlx5_lag_unload_reps_from_locked(ldev, filter);
-	}
 
 	mlx5_lag_add_devices_filter(ldev, filter);
 	mlx5_lag_reload_ib_reps_from_locked(ldev,
