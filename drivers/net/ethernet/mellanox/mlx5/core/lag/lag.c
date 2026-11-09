@@ -168,6 +168,19 @@ static u32 mlx5_lag_dev_group_id(struct mlx5_core_dev *dev)
 	return 0;
 }
 
+bool mlx5_lag_has_sd_group(struct mlx5_lag *ldev)
+{
+	struct lag_fn *fn;
+	int i;
+
+	mlx5_ldev_for_each(i, 0, ldev) {
+		fn = mlx5_lag_fn(ldev, i);
+		if (fn->group_id)
+			return true;
+	}
+	return false;
+}
+
 bool mlx5_lag_is_sw_managed(struct mlx5_core_dev *dev)
 {
 	struct mlx5_lag *ldev;
