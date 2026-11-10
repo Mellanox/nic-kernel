@@ -1126,6 +1126,12 @@ struct mlx5r_gvmi {
 	struct mlx5_special_mkeys	mkeys;
 	struct mlx5_ib_resources	devr;
 	struct mlx5r_gvmi_flow_db	*flow_db;
+	struct notifier_block	sys_error_events;
+	struct notifier_block	qp_events;
+	struct notifier_block	srq_events;
+	struct notifier_block	delay_drop_events;
+	struct mlx5_qp_table	qp_table;
+	struct mlx5_srq_table	srq_table;
 };
 
 struct mlx5_ib_dev {
@@ -1139,7 +1145,6 @@ struct mlx5_ib_dev {
 	/* Protects ib_active writes and the ports' pending_port_events */
 	spinlock_t			pending_events_lock;
 	struct work_struct		pending_events_work;
-	struct notifier_block		sys_error_events;
 	struct mlx5r_gvmi		gvmi[MLX5_IB_MAX_GVMIS];
 	u8				num_gvmis;
 	struct notifier_block           lag_events;
@@ -1185,8 +1190,7 @@ struct mlx5_ib_dev {
 	u64			sys_image_guid;
 	struct mlx5_dm		dm;
 	u16			devx_whitelist_uid;
-	struct mlx5_srq_table   srq_table;
-	struct mlx5_qp_table    qp_table;
+	struct xarray		dct_xa;
 	struct mlx5_async_ctx   async_ctx;
 	struct mlx5_devx_event_table devx_event_table;
 	struct mlx5_var_table var_table;

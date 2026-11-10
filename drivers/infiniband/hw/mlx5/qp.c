@@ -5404,15 +5404,20 @@ out:
 
 static int set_delay_drop(struct mlx5_ib_dev *dev)
 {
-	int err = 0;
+	struct mlx5r_gvmi *gvmi;
+	int err = 0, i;
+	u32 timeout;
 
 	mutex_lock(&dev->delay_drop.lock);
 	if (dev->delay_drop.activate)
 		goto out;
 
-	err = mlx5_core_set_delay_drop(dev->mdev, dev->delay_drop.timeout);
-	if (err)
-		goto out;
+	timeout = dev->delay_drop.timeout;
+	mlx5r_for_each_gvmi(dev, gvmi, i) {
+		err = mlx5_core_set_delay_drop(gvmi->mdev, timeout);
+		if (err)
+			goto out;
+	}
 
 	dev->delay_drop.activate = true;
 out:

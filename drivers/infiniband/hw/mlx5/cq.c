@@ -197,7 +197,8 @@ static void handle_responder(struct ib_wc *wc, struct mlx5_cqe64 *cqe,
 		struct mlx5_core_srq *msrq = NULL;
 
 		if (qp->ibqp.xrcd) {
-			msrq = mlx5_cmd_get_srq(dev, be32_to_cpu(cqe->srqn));
+			msrq = mlx5_cmd_get_srq(ibqp_to_gvmi(&qp->ibqp),
+						be32_to_cpu(cqe->srqn));
 			if (msrq)
 				srq = to_mibsrq(msrq);
 		} else {
@@ -501,7 +502,7 @@ repoll:
 		 * because CQs will be locked while QPs are removed
 		 * from the table.
 		 */
-		mqp = radix_tree_lookup(&dev->qp_table.tree, qpn);
+		mqp = radix_tree_lookup(&cq->gvmi->qp_table.tree, qpn);
 		*cur_qp = to_mibqp(mqp);
 	}
 
