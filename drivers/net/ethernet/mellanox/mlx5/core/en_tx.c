@@ -673,6 +673,23 @@ netdev_tx_t mlx5e_xmit(struct sk_buff *skb, struct net_device *dev)
 		return NETDEV_TX_OK;
 	}
 
+	if (unlikely(sq->ptpsq)) {
+		/* The device posts a port timestamp CQE for every packet sent
+		 * on a PTP SQ, and only a single-packet skb that requests a
+		 * timestamp holds a metadata ID to track it. Other skbs get
+		 * here only if the TX queue was forced, e.g. by tc skbedit.
+		 */
+		if (!(skb_shinfo(skb)->tx_flags & SKBTX_HW_TSTAMP) ||
+		    skb_is_gso(skb)) {
+			sq->stats->dropped++;
+			dev_kfree_skb_any(skb);
+			return NETDEV_TX_OK;
+		}
+
+		/* A drop rings no doorbell, so defer none to the next skb */
+		xmit_more = false;
+	}
+
 	/* May send SKBs and WQEs. */
 	if (unlikely(!mlx5e_accel_tx_begin(dev, sq, skb, &accel))) {
 		/* The skb was dropped: ring the doorbell which the previous
