@@ -67,6 +67,7 @@ struct mlx5_ib_event_work {
 		struct mlx5_ib_dev	      *dev;
 		struct mlx5_ib_multiport_info *mpi;
 	};
+	struct mlx5r_gvmi	*gvmi;
 	bool			is_slave;
 	unsigned int		event;
 	void			*param;
@@ -3038,8 +3039,9 @@ static void pkey_change_handler(struct work_struct *work)
 	mlx5_ib_gsi_pkey_change(ports->gsi);
 }
 
-static void mlx5_ib_handle_internal_error(struct mlx5_ib_dev *ibdev)
+static void mlx5_ib_handle_internal_error(struct mlx5r_gvmi *gvmi)
 {
+	struct mlx5_ib_dev *ibdev = gvmi->dev;
 	struct mlx5_ib_qp *mqp;
 	struct mlx5_ib_cq *send_mcq, *recv_mcq;
 	struct mlx5_core_cq *mcq;
@@ -3057,7 +3059,7 @@ static void mlx5_ib_handle_internal_error(struct mlx5_ib_dev *ibdev)
 		if (mqp->sq.tail != mqp->sq.head) {
 			send_mcq = to_mcq(mqp->ibqp.send_cq);
 			spin_lock_irqsave(&send_mcq->lock, flags_cq);
-			if (send_mcq->mcq.comp &&
+			if (send_mcq->gvmi == gvmi && send_mcq->mcq.comp &&
 			    mqp->ibqp.send_cq->comp_handler) {
 				if (!send_mcq->mcq.reset_notify_added) {
 					send_mcq->mcq.reset_notify_added = 1;
@@ -3074,7 +3076,8 @@ static void mlx5_ib_handle_internal_error(struct mlx5_ib_dev *ibdev)
 			if (mqp->rq.tail != mqp->rq.head) {
 				recv_mcq = to_mcq(mqp->ibqp.recv_cq);
 				spin_lock_irqsave(&recv_mcq->lock, flags_cq);
-				if (recv_mcq->mcq.comp &&
+				if (recv_mcq->gvmi == gvmi &&
+				    recv_mcq->mcq.comp &&
 				    mqp->ibqp.recv_cq->comp_handler) {
 					if (!recv_mcq->mcq.reset_notify_added) {
 						recv_mcq->mcq.reset_notify_added = 1;
@@ -3099,20 +3102,24 @@ static void mlx5_ib_handle_internal_error(struct mlx5_ib_dev *ibdev)
 
 static void delay_drop_handler(struct work_struct *work)
 {
-	int err;
+	int err, i;
 	struct mlx5_ib_delay_drop *delay_drop =
 		container_of(work, struct mlx5_ib_delay_drop,
 			     delay_drop_work);
+	struct mlx5r_gvmi *gvmi;
+	u32 timeout;
 
 	atomic_inc(&delay_drop->events_cnt);
 
 	mutex_lock(&delay_drop->lock);
-	err = mlx5_core_set_delay_drop(delay_drop->dev->mdev,
-				       delay_drop->timeout);
-	if (err) {
-		mlx5_ib_warn(delay_drop->dev, "Failed to set delay drop, timeout=%u\n",
-			     delay_drop->timeout);
-		delay_drop->activate = false;
+	timeout = delay_drop->timeout;
+	mlx5r_for_each_gvmi(delay_drop->dev, gvmi, i) {
+		err = mlx5_core_set_delay_drop(gvmi->mdev, timeout);
+		if (err) {
+			mlx5_ib_warn(delay_drop->dev, "Failed to set delay drop, timeout=%u\n",
+				     timeout);
+			delay_drop->activate = false;
+		}
 	}
 	mutex_unlock(&delay_drop->lock);
 }
@@ -3345,6 +3352,29 @@ static int mlx5_ib_event(struct notifier_block *nb,
 	return NOTIFY_OK;
 }
 
+static int delay_drop_event(struct notifier_block *nb,
+			    unsigned long event, void *param)
+{
+	struct mlx5r_gvmi *gvmi =
+		container_of(nb, struct mlx5r_gvmi, delay_drop_events);
+	struct mlx5_ib_dev *dev = gvmi->dev;
+	struct mlx5_eqe *eqe = param;
+	unsigned long flags;
+	bool active;
+
+	if (event != MLX5_EVENT_TYPE_GENERAL_EVENT ||
+	    eqe->sub_type != MLX5_GENERAL_SUBTYPE_DELAY_DROP_TIMEOUT)
+		return NOTIFY_DONE;
+
+	spin_lock_irqsave(&dev->pending_events_lock, flags);
+	active = dev->ib_active;
+	spin_unlock_irqrestore(&dev->pending_events_lock, flags);
+
+	if (active)
+		schedule_work(&dev->delay_drop.delay_drop_work);
+	return NOTIFY_OK;
+}
+
 static int mlx5_ib_event_slave_port(struct notifier_block *nb,
 				    unsigned long event, void *param)
 {
@@ -3373,7 +3403,7 @@ static void mlx5_ib_handle_sys_error_event(struct work_struct *_work)
 	bool active;
 
 	ibev.event = IB_EVENT_DEVICE_FATAL;
-	mlx5_ib_handle_internal_error(ibdev);
+	mlx5_ib_handle_internal_error(work->gvmi);
 	ibev.element.port_num = (u8)(unsigned long)work->param;
 	ibev.device = &ibdev->ib_dev;
 
@@ -3406,7 +3436,8 @@ static int mlx5_ib_sys_error_event(struct notifier_block *nb,
 		return NOTIFY_DONE;
 
 	INIT_WORK(&work->work, mlx5_ib_handle_sys_error_event);
-	work->dev = container_of(nb, struct mlx5_ib_dev, sys_error_events);
+	work->gvmi = container_of(nb, struct mlx5r_gvmi, sys_error_events);
+	work->dev = work->gvmi->dev;
 	work->is_slave = false;
 	work->param = param;
 	work->event = event;
@@ -3418,14 +3449,23 @@ static int mlx5_ib_sys_error_event(struct notifier_block *nb,
 
 static int mlx5_ib_stage_sys_error_notifier_init(struct mlx5_ib_dev *dev)
 {
-	dev->sys_error_events.notifier_call = mlx5_ib_sys_error_event;
-	mlx5_notifier_register(dev->mdev, &dev->sys_error_events);
+	struct mlx5r_gvmi *gvmi;
+	int i;
+
+	mlx5r_for_each_gvmi(dev, gvmi, i) {
+		gvmi->sys_error_events.notifier_call = mlx5_ib_sys_error_event;
+		mlx5_notifier_register(gvmi->mdev, &gvmi->sys_error_events);
+	}
 	return 0;
 }
 
 static void mlx5_ib_stage_sys_error_notifier_cleanup(struct mlx5_ib_dev *dev)
 {
-	mlx5_notifier_unregister(dev->mdev, &dev->sys_error_events);
+	struct mlx5r_gvmi *gvmi;
+	int i;
+
+	mlx5r_for_each_gvmi(dev, gvmi, i)
+		mlx5_notifier_unregister(gvmi->mdev, &gvmi->sys_error_events);
 	flush_workqueue(mlx5_ib_event_wq);
 }
 
@@ -5198,7 +5238,9 @@ static int mlx5_ib_stage_post_ib_reg_umr_init(struct mlx5_ib_dev *dev)
 
 static int mlx5_ib_stage_delay_drop_init(struct mlx5_ib_dev *dev)
 {
+	struct mlx5r_gvmi *gvmi;
 	struct dentry *root;
+	int i;
 
 	if (!(dev->ib_dev.attrs.raw_packet_caps & IB_RAW_PACKET_CAP_DELAY_DROP))
 		return 0;
@@ -5210,6 +5252,13 @@ static int mlx5_ib_stage_delay_drop_init(struct mlx5_ib_dev *dev)
 	INIT_WORK(&dev->delay_drop.delay_drop_work, delay_drop_handler);
 	atomic_set(&dev->delay_drop.rqs_cnt, 0);
 	atomic_set(&dev->delay_drop.events_cnt, 0);
+
+	mlx5r_for_each_gvmi(dev, gvmi, i) {
+		if (!i)
+			continue;
+		gvmi->delay_drop_events.notifier_call = delay_drop_event;
+		mlx5_notifier_register(gvmi->mdev, &gvmi->delay_drop_events);
+	}
 
 	if (!mlx5_debugfs_root)
 		return 0;
@@ -5228,9 +5277,16 @@ static int mlx5_ib_stage_delay_drop_init(struct mlx5_ib_dev *dev)
 
 static void mlx5_ib_stage_delay_drop_cleanup(struct mlx5_ib_dev *dev)
 {
+	struct mlx5r_gvmi *gvmi;
+	int i;
+
 	if (!(dev->ib_dev.attrs.raw_packet_caps & IB_RAW_PACKET_CAP_DELAY_DROP))
 		return;
 
+	mlx5r_for_each_gvmi(dev, gvmi, i)
+		if (i)
+			mlx5_notifier_unregister(gvmi->mdev,
+						 &gvmi->delay_drop_events);
 	cancel_work_sync(&dev->delay_drop.delay_drop_work);
 	if (!dev->delay_drop.dir_debugfs)
 		return;
@@ -5282,6 +5338,9 @@ static void mlx5_ib_stage_event_flush_cleanup(struct mlx5_ib_dev *dev)
 
 static int mlx5_ib_stage_active_init(struct mlx5_ib_dev *dev)
 {
+	struct mlx5r_gvmi *gvmi;
+	int i;
+
 	/*
 	 * Fail a device that hit a system error during probe, as the error
 	 * handler may already have run. The replay is queued in the same
@@ -5289,9 +5348,11 @@ static int mlx5_ib_stage_active_init(struct mlx5_ib_dev *dev)
 	 * queues once it sees the device active.
 	 */
 	spin_lock_irq(&dev->pending_events_lock);
-	if (dev->mdev->state == MLX5_DEVICE_STATE_INTERNAL_ERROR) {
-		spin_unlock_irq(&dev->pending_events_lock);
-		return -EIO;
+	mlx5r_for_each_gvmi(dev, gvmi, i) {
+		if (gvmi->mdev->state == MLX5_DEVICE_STATE_INTERNAL_ERROR) {
+			spin_unlock_irq(&dev->pending_events_lock);
+			return -EIO;
+		}
 	}
 	dev->ib_active = true;
 	queue_work(mlx5_ib_event_wq, &dev->pending_events_work);

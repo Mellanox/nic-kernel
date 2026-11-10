@@ -78,9 +78,9 @@ static void get_srqc(void *srqc, struct mlx5_srq_attr *in)
 	in->db_record	  = MLX5_GET64(srqc, srqc, dbr_addr);
 }
 
-struct mlx5_core_srq *mlx5_cmd_get_srq(struct mlx5_ib_dev *dev, u32 srqn)
+struct mlx5_core_srq *mlx5_cmd_get_srq(struct mlx5r_gvmi *gvmi, u32 srqn)
 {
-	struct mlx5_srq_table *table = &dev->srq_table;
+	struct mlx5_srq_table *table = &gvmi->srq_table;
 	struct mlx5_core_srq *srq;
 
 	xa_lock_irq(&table->array);
@@ -624,10 +624,10 @@ static int destroy_srq_split(struct mlx5_core_srq *srq)
 	}
 }
 
-int mlx5_cmd_create_srq(struct mlx5_ib_dev *dev, struct mlx5_core_srq *srq,
+int mlx5_cmd_create_srq(struct mlx5r_gvmi *gvmi, struct mlx5_core_srq *srq,
 			struct mlx5_srq_attr *in)
 {
-	struct mlx5_srq_table *table = &dev->srq_table;
+	struct mlx5_srq_table *table = &gvmi->srq_table;
 	int err;
 
 	switch (in->type) {
@@ -660,9 +660,9 @@ err_destroy_srq_split:
 	return err;
 }
 
-int mlx5_cmd_destroy_srq(struct mlx5_ib_dev *dev, struct mlx5_core_srq *srq)
+int mlx5_cmd_destroy_srq(struct mlx5r_gvmi *gvmi, struct mlx5_core_srq *srq)
 {
-	struct mlx5_srq_table *table = &dev->srq_table;
+	struct mlx5_srq_table *table = &gvmi->srq_table;
 	struct mlx5_core_srq *tmp;
 	int err;
 
@@ -728,7 +728,8 @@ int mlx5_cmd_arm_srq(struct mlx5_core_srq *srq,
 static int srq_event_notifier(struct notifier_block *nb,
 			      unsigned long type, void *data)
 {
-	struct mlx5_srq_table *table;
+	struct mlx5_srq_table *table =
+		&container_of(nb, struct mlx5r_gvmi, srq_events)->srq_table;
 	struct mlx5_core_srq *srq;
 	struct mlx5_eqe *eqe;
 	u32 srqn;
@@ -736,8 +737,6 @@ static int srq_event_notifier(struct notifier_block *nb,
 	if (type != MLX5_EVENT_TYPE_SRQ_CATAS_ERROR &&
 	    type != MLX5_EVENT_TYPE_SRQ_RQ_LIMIT)
 		return NOTIFY_DONE;
-
-	table = container_of(nb, struct mlx5_srq_table, nb);
 
 	eqe = data;
 	srqn = be32_to_cpu(eqe->data.qp_srq.qp_srq_n) & 0xffffff;
@@ -760,20 +759,24 @@ static int srq_event_notifier(struct notifier_block *nb,
 
 int mlx5_init_srq_table(struct mlx5_ib_dev *dev)
 {
-	struct mlx5_srq_table *table = &dev->srq_table;
+	struct mlx5r_gvmi *gvmi;
+	int i;
 
-	memset(table, 0, sizeof(*table));
-	xa_init_flags(&table->array, XA_FLAGS_LOCK_IRQ);
-
-	table->nb.notifier_call = srq_event_notifier;
-	mlx5_notifier_register(dev->mdev, &table->nb);
+	mlx5r_for_each_gvmi(dev, gvmi, i) {
+		memset(&gvmi->srq_table, 0, sizeof(gvmi->srq_table));
+		xa_init_flags(&gvmi->srq_table.array, XA_FLAGS_LOCK_IRQ);
+		gvmi->srq_events.notifier_call = srq_event_notifier;
+		mlx5_notifier_register(gvmi->mdev, &gvmi->srq_events);
+	}
 
 	return 0;
 }
 
 void mlx5_cleanup_srq_table(struct mlx5_ib_dev *dev)
 {
-	struct mlx5_srq_table *table = &dev->srq_table;
+	struct mlx5r_gvmi *gvmi;
+	int i;
 
-	mlx5_notifier_unregister(dev->mdev, &table->nb);
+	mlx5r_for_each_gvmi(dev, gvmi, i)
+		mlx5_notifier_unregister(gvmi->mdev, &gvmi->srq_events);
 }

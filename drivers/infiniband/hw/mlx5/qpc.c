@@ -97,20 +97,21 @@ static int dct_event_notifier(struct mlx5_ib_dev *dev, struct mlx5_eqe *eqe)
 	u32 qpn;
 
 	qpn = be32_to_cpu(eqe->data.dct.dctn) & 0xFFFFFF;
-	xa_lock_irqsave(&dev->qp_table.dct_xa, flags);
-	dct = xa_load(&dev->qp_table.dct_xa, qpn);
+	xa_lock_irqsave(&dev->dct_xa, flags);
+	dct = xa_load(&dev->dct_xa, qpn);
 	if (dct)
 		complete(&dct->drained);
-	xa_unlock_irqrestore(&dev->qp_table.dct_xa, flags);
+	xa_unlock_irqrestore(&dev->dct_xa, flags);
 	return NOTIFY_OK;
 }
 
 static int rsc_event_notifier(struct notifier_block *nb,
 			      unsigned long type, void *data)
 {
-	struct mlx5_ib_dev *dev =
-		container_of(nb, struct mlx5_ib_dev, qp_table.nb);
+	struct mlx5r_gvmi *gvmi =
+		container_of(nb, struct mlx5r_gvmi, qp_events);
 	struct mlx5_core_rsc_common *common;
+	struct mlx5_ib_dev *dev = gvmi->dev;
 	struct mlx5_eqe *eqe = data;
 	u8 event_type = (u8)type;
 	struct mlx5_core_qp *qp;
@@ -134,7 +135,7 @@ static int rsc_event_notifier(struct notifier_block *nb,
 		return NOTIFY_DONE;
 	}
 
-	common = mlx5_get_rsc(&dev->qp_table, rsn);
+	common = mlx5_get_rsc(&gvmi->qp_table, rsn);
 	if (!common)
 		return NOTIFY_OK;
 
@@ -160,10 +161,10 @@ out:
 	return NOTIFY_OK;
 }
 
-static int create_resource_common(struct mlx5_ib_dev *dev,
+static int create_resource_common(struct mlx5r_gvmi *gvmi,
 				  struct mlx5_core_qp *qp, int rsc_type)
 {
-	struct mlx5_qp_table *table = &dev->qp_table;
+	struct mlx5_qp_table *table = &gvmi->qp_table;
 	int err;
 
 	qp->common.res = rsc_type;
@@ -182,11 +183,11 @@ static int create_resource_common(struct mlx5_ib_dev *dev,
 	return 0;
 }
 
-static void modify_resource_common_state(struct mlx5_ib_dev *dev,
+static void modify_resource_common_state(struct mlx5r_gvmi *gvmi,
 					 struct mlx5_core_qp *qp,
 					 bool invalid)
 {
-	struct mlx5_qp_table *table = &dev->qp_table;
+	struct mlx5_qp_table *table = &gvmi->qp_table;
 	unsigned long flags;
 
 	spin_lock_irqsave(&table->lock, flags);
@@ -194,10 +195,10 @@ static void modify_resource_common_state(struct mlx5_ib_dev *dev,
 	spin_unlock_irqrestore(&table->lock, flags);
 }
 
-static void destroy_resource_common(struct mlx5_ib_dev *dev,
+static void destroy_resource_common(struct mlx5r_gvmi *gvmi,
 				    struct mlx5_core_qp *qp)
 {
-	struct mlx5_qp_table *table = &dev->qp_table;
+	struct mlx5_qp_table *table = &gvmi->qp_table;
 	unsigned long flags;
 
 	spin_lock_irqsave(&table->lock, flags);
@@ -236,7 +237,7 @@ int mlx5_core_create_dct(struct mlx5_ib_dev *dev, struct mlx5_core_dev *mdev,
 
 	qp->qpn = MLX5_GET(create_dct_out, out, dctn);
 	qp->uid = MLX5_GET(create_dct_in, in, uid);
-	err = xa_err(xa_store_irq(&dev->qp_table.dct_xa, qp->qpn, dct, GFP_KERNEL));
+	err = xa_err(xa_store_irq(&dev->dct_xa, qp->qpn, dct, GFP_KERNEL));
 	if (err)
 		goto err_cmd;
 
@@ -271,7 +272,8 @@ int mlx5_qpc_create_qp(struct mlx5_ib_dev *dev, struct mlx5_core_qp *qp,
 	 */
 	to_mibqp(qp)->ibqp.qp_num = qp->qpn;
 
-	err = create_resource_common(dev, qp, MLX5_RES_QP);
+	err = create_resource_common(ibqp_to_gvmi(&to_mibqp(qp)->ibqp), qp,
+				     MLX5_RES_QP);
 	if (err)
 		goto err_cmd;
 
@@ -303,7 +305,7 @@ static int mlx5_core_drain_dct(struct mlx5_core_dev *mdev,
 int mlx5_core_destroy_dct(struct mlx5_ib_dev *dev, struct mlx5_core_dev *mdev,
 			  struct mlx5_core_dct *dct)
 {
-	struct mlx5_qp_table *table = &dev->qp_table;
+	struct xarray *dct_xa = &dev->dct_xa;
 	struct mlx5_core_dct *tmp;
 	int err;
 
@@ -317,13 +319,14 @@ int mlx5_core_destroy_dct(struct mlx5_ib_dev *dev, struct mlx5_core_dev *mdev,
 	wait_for_completion(&dct->drained);
 
 destroy:
-	tmp = xa_cmpxchg_irq(&table->dct_xa, dct->mqp.qpn, dct, XA_ZERO_ENTRY, GFP_KERNEL);
+	tmp = xa_cmpxchg_irq(dct_xa, dct->mqp.qpn, dct, XA_ZERO_ENTRY,
+			     GFP_KERNEL);
 	if (WARN_ON(tmp != dct))
 		return xa_err(tmp) ?: -EINVAL;
 
 	err = _mlx5_core_destroy_dct(mdev, dct);
 	if (err) {
-		xa_cmpxchg_irq(&table->dct_xa, dct->mqp.qpn, XA_ZERO_ENTRY, dct, 0);
+		xa_cmpxchg_irq(dct_xa, dct->mqp.qpn, XA_ZERO_ENTRY, dct, 0);
 		return err;
 	}
 
@@ -333,7 +336,7 @@ destroy:
 	 * its new DCT before we reach here. In that case, we must not erase
 	 * the entry as it now belongs to the new DCT.
 	 */
-	xa_cmpxchg_irq(&table->dct_xa, dct->mqp.qpn, XA_ZERO_ENTRY, NULL, 0);
+	xa_cmpxchg_irq(dct_xa, dct->mqp.qpn, XA_ZERO_ENTRY, NULL, 0);
 	return 0;
 }
 
@@ -345,7 +348,7 @@ int mlx5_core_destroy_qp(struct mlx5_ib_dev *dev, struct mlx5_core_qp *qp)
 	if (dev->ib_dev.type != RDMA_DEVICE_TYPE_SMI)
 		mlx5_debug_qp_remove(mdev, qp);
 
-	destroy_resource_common(dev, qp);
+	destroy_resource_common(ibqp_to_gvmi(&to_mibqp(qp)->ibqp), qp);
 
 	MLX5_SET(destroy_qp_in, in, opcode, MLX5_CMD_OP_DESTROY_QP);
 	MLX5_SET(destroy_qp_in, in, qpn, qp->qpn);
@@ -536,28 +539,33 @@ int mlx5_core_qp_modify(u16 opcode, u32 opt_param_mask, void *qpc,
 
 int mlx5_init_qp_table(struct mlx5_ib_dev *dev)
 {
-	struct mlx5_qp_table *table = &dev->qp_table;
+	struct mlx5r_gvmi *gvmi;
+	int i;
 
-	spin_lock_init(&table->lock);
-	INIT_RADIX_TREE(&table->tree, GFP_ATOMIC);
-	xa_init(&table->dct_xa);
+	xa_init(&dev->dct_xa);
 
-	if (dev->ib_dev.type != RDMA_DEVICE_TYPE_SMI)
-		mlx5_qp_debugfs_init(dev->mdev);
-
-	table->nb.notifier_call = rsc_event_notifier;
-	mlx5_notifier_register(dev->mdev, &table->nb);
+	mlx5r_for_each_gvmi(dev, gvmi, i) {
+		spin_lock_init(&gvmi->qp_table.lock);
+		INIT_RADIX_TREE(&gvmi->qp_table.tree, GFP_ATOMIC);
+		if (dev->ib_dev.type != RDMA_DEVICE_TYPE_SMI)
+			mlx5_qp_debugfs_init(gvmi->mdev);
+		gvmi->qp_events.notifier_call = rsc_event_notifier;
+		mlx5_notifier_register(gvmi->mdev, &gvmi->qp_events);
+	}
 
 	return 0;
 }
 
 void mlx5_cleanup_qp_table(struct mlx5_ib_dev *dev)
 {
-	struct mlx5_qp_table *table = &dev->qp_table;
+	struct mlx5r_gvmi *gvmi;
+	int i;
 
-	mlx5_notifier_unregister(dev->mdev, &table->nb);
-	if (dev->ib_dev.type != RDMA_DEVICE_TYPE_SMI)
-		mlx5_qp_debugfs_cleanup(dev->mdev);
+	mlx5r_for_each_gvmi(dev, gvmi, i) {
+		mlx5_notifier_unregister(gvmi->mdev, &gvmi->qp_events);
+		if (dev->ib_dev.type != RDMA_DEVICE_TYPE_SMI)
+			mlx5_qp_debugfs_cleanup(gvmi->mdev);
+	}
 }
 
 int mlx5_core_qp_query(struct mlx5_core_dev *mdev, struct mlx5_core_qp *qp,
@@ -620,7 +628,7 @@ static int destroy_rq_tracked(struct mlx5_core_dev *mdev, u32 rqn, u16 uid)
 int mlx5_core_create_rq_tracked(struct ib_pd *pd, u32 *in, int inlen,
 				struct mlx5_core_qp *rq)
 {
-	struct mlx5_ib_dev *dev = to_dev(pd->device);
+	struct mlx5r_gvmi *gvmi = to_mpd(pd)->gvmi;
 	struct mlx5_core_dev *mdev = pd_to_mdev(pd);
 	int err;
 	u32 rqn;
@@ -631,7 +639,7 @@ int mlx5_core_create_rq_tracked(struct ib_pd *pd, u32 *in, int inlen,
 
 	rq->uid = MLX5_GET(create_rq_in, in, uid);
 	rq->qpn = rqn;
-	err = create_resource_common(dev, rq, MLX5_RES_RQ);
+	err = create_resource_common(gvmi, rq, MLX5_RES_RQ);
 	if (err)
 		goto err_destroy_rq;
 
@@ -645,20 +653,20 @@ err_destroy_rq:
 
 int mlx5_core_destroy_rq_tracked(struct ib_pd *pd, struct mlx5_core_qp *rq)
 {
-	struct mlx5_ib_dev *dev = to_dev(pd->device);
+	struct mlx5r_gvmi *gvmi = to_mpd(pd)->gvmi;
 	int ret;
 
 	/* The rq destruction can be called again in case it fails, hence we
 	 * mark the common resource as invalid and only once FW destruction
 	 * is completed successfully we actually destroy the resources.
 	 */
-	modify_resource_common_state(dev, rq, true);
+	modify_resource_common_state(gvmi, rq, true);
 	ret = destroy_rq_tracked(pd_to_mdev(pd), rq->qpn, rq->uid);
 	if (ret) {
-		modify_resource_common_state(dev, rq, false);
+		modify_resource_common_state(gvmi, rq, false);
 		return ret;
 	}
-	destroy_resource_common(dev, rq);
+	destroy_resource_common(gvmi, rq);
 	return 0;
 }
 
@@ -675,7 +683,7 @@ static void destroy_sq_tracked(struct mlx5_core_dev *mdev, u32 sqn, u16 uid)
 int mlx5_core_create_sq_tracked(struct ib_pd *pd, u32 *in, int inlen,
 				struct mlx5_core_qp *sq)
 {
-	struct mlx5_ib_dev *dev = to_dev(pd->device);
+	struct mlx5r_gvmi *gvmi = to_mpd(pd)->gvmi;
 	struct mlx5_core_dev *mdev = pd_to_mdev(pd);
 	u32 out[MLX5_ST_SZ_DW(create_sq_out)] = {};
 	int err;
@@ -687,7 +695,7 @@ int mlx5_core_create_sq_tracked(struct ib_pd *pd, u32 *in, int inlen,
 
 	sq->qpn = MLX5_GET(create_sq_out, out, sqn);
 	sq->uid = MLX5_GET(create_sq_in, in, uid);
-	err = create_resource_common(dev, sq, MLX5_RES_SQ);
+	err = create_resource_common(gvmi, sq, MLX5_RES_SQ);
 	if (err)
 		goto err_destroy_sq;
 
@@ -701,20 +709,17 @@ err_destroy_sq:
 
 void mlx5_core_destroy_sq_tracked(struct ib_pd *pd, struct mlx5_core_qp *sq)
 {
-	struct mlx5_ib_dev *dev = to_dev(pd->device);
-
-	destroy_resource_common(dev, sq);
+	destroy_resource_common(to_mpd(pd)->gvmi, sq);
 	destroy_sq_tracked(pd_to_mdev(pd), sq->qpn, sq->uid);
 }
 
-struct mlx5_core_rsc_common *mlx5_core_res_hold(struct mlx5_ib_dev *dev,
+struct mlx5_core_rsc_common *mlx5_core_res_hold(struct mlx5r_gvmi *gvmi,
 						int res_num,
 						enum mlx5_res_type res_type)
 {
 	u32 rsn = res_num | (res_type << MLX5_USER_INDEX_LEN);
-	struct mlx5_qp_table *table = &dev->qp_table;
 
-	return mlx5_get_rsc(table, rsn);
+	return mlx5_get_rsc(&gvmi->qp_table, rsn);
 }
 
 void mlx5_core_res_put(struct mlx5_core_rsc_common *res)
