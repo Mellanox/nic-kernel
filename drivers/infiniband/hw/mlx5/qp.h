@@ -7,11 +7,9 @@
 #define _MLX5_IB_QP_H
 
 struct mlx5_ib_dev;
+struct mlx5r_gvmi;
 
 struct mlx5_qp_table {
-	struct notifier_block nb;
-	struct xarray dct_xa;
-
 	/* protect radix tree
 	 */
 	spinlock_t lock;
@@ -46,7 +44,7 @@ void mlx5_core_destroy_sq_tracked(struct ib_pd *pd, struct mlx5_core_qp *sq);
 int mlx5_core_create_rq_tracked(struct ib_pd *pd, u32 *in, int inlen,
 				struct mlx5_core_qp *rq);
 
-struct mlx5_core_rsc_common *mlx5_core_res_hold(struct mlx5_ib_dev *dev,
+struct mlx5_core_rsc_common *mlx5_core_res_hold(struct mlx5r_gvmi *gvmi,
 						int res_num,
 						enum mlx5_res_type res_type);
 void mlx5_core_res_put(struct mlx5_core_rsc_common *res);

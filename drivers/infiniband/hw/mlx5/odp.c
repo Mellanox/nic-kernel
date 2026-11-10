@@ -1309,22 +1309,22 @@ static int mlx5_ib_mr_responder_pfault_handler_rq(struct mlx5_ib_dev *dev,
 	return 0;
 }
 
-static inline struct mlx5_core_rsc_common *odp_get_rsc(struct mlx5_ib_dev *dev,
-						       u32 wq_num, int pf_type)
+static inline struct mlx5_core_rsc_common *
+odp_get_rsc(struct mlx5r_gvmi *gvmi, u32 wq_num, int pf_type)
 {
 	struct mlx5_core_rsc_common *common = NULL;
 	struct mlx5_core_srq *srq;
 
 	switch (pf_type) {
 	case MLX5_WQE_PF_TYPE_RMP:
-		srq = mlx5_cmd_get_srq(dev, wq_num);
+		srq = mlx5_cmd_get_srq(gvmi, wq_num);
 		if (srq)
 			common = &srq->common;
 		break;
 	case MLX5_WQE_PF_TYPE_REQ_SEND_OR_WRITE:
 	case MLX5_WQE_PF_TYPE_RESP:
 	case MLX5_WQE_PF_TYPE_REQ_READ_OR_ATOMIC:
-		common = mlx5_core_res_hold(dev, wq_num, MLX5_RES_QP);
+		common = mlx5_core_res_hold(gvmi, wq_num, MLX5_RES_QP);
 		break;
 	default:
 		break;
@@ -1361,7 +1361,8 @@ static void mlx5_ib_mr_wqe_pfault_handler(struct mlx5_ib_dev *dev,
 	size_t bytes_copied;
 	int ret = 0;
 
-	res = odp_get_rsc(dev, pfault->wqe.wq_num, pfault->type);
+	res = odp_get_rsc(pf_eq_to_gvmi(pfault->eq), pfault->wqe.wq_num,
+			  pfault->type);
 	if (!res) {
 		mlx5_ib_dbg(dev, "wqe page fault for missing resource %d\n", pfault->wqe.wq_num);
 		return;

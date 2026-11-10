@@ -291,7 +291,7 @@ int mlx5_ib_create_srq(struct ib_srq *ib_srq,
 	in.pd = to_mpd(ib_srq->pd)->pdn;
 	in.db_record = srq->db.dma;
 	srq->msrq.event = mlx5_ib_srq_event;
-	err = mlx5_cmd_create_srq(dev, &srq->msrq, &in);
+	err = mlx5_cmd_create_srq(to_mpd(ib_srq->pd)->gvmi, &srq->msrq, &in);
 	kvfree(in.pas);
 	if (err) {
 		mlx5_ib_dbg(dev, "create SRQ failed, err %d\n", err);
@@ -316,7 +316,7 @@ int mlx5_ib_create_srq(struct ib_srq *ib_srq,
 	return 0;
 
 err_core:
-	mlx5_cmd_destroy_srq(dev, &srq->msrq);
+	mlx5_cmd_destroy_srq(to_mpd(ib_srq->pd)->gvmi, &srq->msrq);
 
 err_usr_kern_srq:
 	if (udata)
@@ -377,11 +377,10 @@ out_box:
 
 int mlx5_ib_destroy_srq(struct ib_srq *srq, struct ib_udata *udata)
 {
-	struct mlx5_ib_dev *dev = to_dev(srq->device);
 	struct mlx5_ib_srq *msrq = to_msrq(srq);
 	int ret;
 
-	ret = mlx5_cmd_destroy_srq(dev, &msrq->msrq);
+	ret = mlx5_cmd_destroy_srq(to_mpd(srq->pd)->gvmi, &msrq->msrq);
 	if (ret)
 		return ret;
 

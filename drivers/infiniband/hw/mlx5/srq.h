@@ -37,6 +37,7 @@ struct mlx5_srq_attr {
 };
 
 struct mlx5_ib_dev;
+struct mlx5r_gvmi;
 
 struct mlx5_core_srq {
 	struct mlx5_core_rsc_common common; /* must be first */
@@ -51,18 +52,17 @@ struct mlx5_core_srq {
 };
 
 struct mlx5_srq_table {
-	struct notifier_block nb;
 	struct xarray array;
 };
 
-int mlx5_cmd_create_srq(struct mlx5_ib_dev *dev, struct mlx5_core_srq *srq,
+int mlx5_cmd_create_srq(struct mlx5r_gvmi *gvmi, struct mlx5_core_srq *srq,
 			struct mlx5_srq_attr *in);
-int mlx5_cmd_destroy_srq(struct mlx5_ib_dev *dev, struct mlx5_core_srq *srq);
+int mlx5_cmd_destroy_srq(struct mlx5r_gvmi *gvmi, struct mlx5_core_srq *srq);
 int mlx5_cmd_query_srq(struct mlx5_core_srq *srq,
 		       struct mlx5_srq_attr *out);
 int mlx5_cmd_arm_srq(struct mlx5_core_srq *srq,
 		     u16 lwm, int is_srq);
-struct mlx5_core_srq *mlx5_cmd_get_srq(struct mlx5_ib_dev *dev, u32 srqn);
+struct mlx5_core_srq *mlx5_cmd_get_srq(struct mlx5r_gvmi *gvmi, u32 srqn);
 
 int mlx5_init_srq_table(struct mlx5_ib_dev *dev);
 void mlx5_cleanup_srq_table(struct mlx5_ib_dev *dev);
