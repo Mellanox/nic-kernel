@@ -392,6 +392,9 @@ static struct ib_dm *handle_alloc_dm_sw_icm(struct ib_ucontext *ctx,
 		return ERR_PTR(-EOPNOTSUPP);
 	}
 
+	if (!attr->length || attr->length > BIT_ULL(BITS_PER_LONG - 1))
+		return ERR_PTR(-EINVAL);
+
 	dm = kzalloc_obj(*dm);
 	if (!dm)
 		return ERR_PTR(-ENOMEM);
