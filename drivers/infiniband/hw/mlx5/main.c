@@ -643,11 +643,14 @@ int set_roce_addr(struct mlx5_ib_dev *dev, u32 port_num,
 		  const struct ib_gid_attr *attr)
 {
 	enum ib_gid_type gid_type;
+	struct mlx5r_gvmi *gvmi;
 	u16 vlan_id = 0xffff;
 	u8 roce_version = 0;
 	u8 roce_l3_type = 0;
 	u8 mac[ETH_ALEN];
+	int err = 0;
 	int ret;
+	int i;
 
 	gid_type = attr->gid_type;
 	if (gid) {
@@ -672,10 +675,29 @@ int set_roce_addr(struct mlx5_ib_dev *dev, u32 port_num,
 		mlx5_ib_warn(dev, "Unexpected GID type %u\n", gid_type);
 	}
 
-	return mlx5_core_roce_gid_set(dev->mdev, index, roce_version,
-				      roce_l3_type, gid->raw, mac,
-				      vlan_id < VLAN_CFI_MASK, vlan_id,
-				      port_num);
+	mlx5r_for_each_gvmi(dev, gvmi, i) {
+		ret = mlx5_core_roce_gid_set(gvmi->mdev, index, roce_version,
+					     roce_l3_type, gid->raw, mac,
+					     vlan_id < VLAN_CFI_MASK, vlan_id,
+					     port_num);
+		/*
+		 * Adding the GID failed. Remove it from the core devices that
+		 * already got it.
+		 */
+		if (ret && gid)
+			goto err_undo_add;
+		/* On a failed delete, don't undo it on other core devices */
+		if (ret)
+			err = ret;
+	}
+	return err;
+
+err_undo_add:
+	while (--i >= 0)
+		mlx5_core_roce_gid_set(dev->gvmi[i].mdev, index, roce_version,
+				       roce_l3_type, NULL, mac, false, 0,
+				       port_num);
+	return ret;
 }
 
 static int mlx5_ib_add_gid(const struct ib_gid_attr *attr,
