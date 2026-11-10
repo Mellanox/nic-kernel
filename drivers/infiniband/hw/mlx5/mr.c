@@ -143,8 +143,22 @@ static int get_mkc_octo_size(unsigned int access_mode, unsigned int ndescs)
 #define MLX5_FRMR_POOLS_KEY_VENDOR_KEY_SUPPORTED \
 	MLX5_FRMR_POOLS_KEY_ACCESS_MODE_KSM_MASK
 
+#define MLX5_FRMR_POOLS_KERNEL_KEY_GVMI_MASK GENMASK_ULL(31, 24)
 #define MLX5_FRMR_POOLS_KERNEL_KEY_PH_MASK GENMASK_ULL(23, 16)
 #define MLX5_FRMR_POOLS_KERNEL_KEY_ST_INDEX_MASK GENMASK_ULL(15, 0)
+
+static u64 mlx5r_frmr_key_gvmi(struct mlx5r_gvmi *gvmi)
+{
+	return FIELD_PREP(MLX5_FRMR_POOLS_KERNEL_KEY_GVMI_MASK,
+			  mlx5r_gvmi_idx(gvmi));
+}
+
+static struct mlx5r_gvmi *
+mlx5r_frmr_key_to_gvmi(struct mlx5_ib_dev *dev, const struct ib_frmr_key *key)
+{
+	return &dev->gvmi[FIELD_GET(MLX5_FRMR_POOLS_KERNEL_KEY_GVMI_MASK,
+				    key->kernel_vendor_key)];
+}
 
 static struct mlx5_ib_mr *
 _mlx5_frmr_pool_alloc(struct ib_pd *pd, struct ib_umem *umem,
@@ -179,7 +193,8 @@ _mlx5_frmr_pool_alloc(struct ib_pd *pd, struct ib_umem *umem,
 
 	mr->ibmr.frmr.key.kernel_vendor_key =
 		FIELD_PREP(MLX5_FRMR_POOLS_KERNEL_KEY_ST_INDEX_MASK, st_index) |
-		FIELD_PREP(MLX5_FRMR_POOLS_KERNEL_KEY_PH_MASK, ph);
+		FIELD_PREP(MLX5_FRMR_POOLS_KERNEL_KEY_PH_MASK, ph) |
+		mlx5r_frmr_key_gvmi(mr->gvmi);
 	err = ib_frmr_pool_pop(&dev->ib_dev, &mr->ibmr);
 	if (err) {
 		kfree(mr);
@@ -208,6 +223,8 @@ struct mlx5_ib_mr *mlx5_mr_cache_alloc(struct mlx5r_gvmi *gvmi,
 	};
 	struct mlx5_ib_mr *mr;
 	int ret;
+
+	key.kernel_vendor_key |= mlx5r_frmr_key_gvmi(gvmi);
 
 	mr = kzalloc_obj(*mr);
 	if (!mr)
@@ -238,6 +255,7 @@ static int mlx5r_create_mkeys(struct ib_device *device, struct ib_frmr_key *key,
 			MLX5_MKC_ACCESS_MODE_MTT;
 
 	struct mlx5_ib_dev *dev = to_dev(device);
+	struct mlx5r_gvmi *gvmi = mlx5r_frmr_key_to_gvmi(dev, key);
 	size_t inlen = MLX5_ST_SZ_BYTES(create_mkey_in);
 	u16 st_index;
 	void *mkc;
@@ -277,7 +295,7 @@ static int mlx5r_create_mkeys(struct ib_device *device, struct ib_frmr_key *key,
 
 	for (i = 0; i < count; i++) {
 		assign_mkey_variant(dev, handles + i, in);
-		err = mlx5_core_create_mkey(dev->mdev, handles + i, in, inlen);
+		err = mlx5_core_create_mkey(gvmi->mdev, handles + i, in, inlen);
 		if (err)
 			goto free_in;
 	}
@@ -285,7 +303,7 @@ free_in:
 	kfree(in);
 	if (err)
 		for (i--; i >= 0; i--)
-			mlx5_core_destroy_mkey(dev->mdev, handles[i]);
+			mlx5_core_destroy_mkey(gvmi->mdev, handles[i]);
 	return err;
 }
 
@@ -294,10 +312,11 @@ static void mlx5r_destroy_mkeys(struct ib_device *device,
 				unsigned int count)
 {
 	struct mlx5_ib_dev *dev = to_dev(device);
+	struct mlx5_core_dev *mdev = mlx5r_frmr_key_to_gvmi(dev, key)->mdev;
 	int i, err;
 
 	for (i = 0; i < count; i++) {
-		err = mlx5_core_destroy_mkey(dev->mdev, handles[i]);
+		err = mlx5_core_destroy_mkey(mdev, handles[i]);
 		if (err)
 			pr_warn_ratelimited(
 				"mlx5_ib: failed to destroy mkey %d: %d",
