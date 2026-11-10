@@ -1281,6 +1281,11 @@ static inline struct mlx5_ib_mr *to_mmr(struct ib_mr *ibmr)
 #define mlx5r_for_each_gvmi(dev, pos, i)				\
 	for (i = 0, pos = (dev)->gvmi; i < (dev)->num_gvmis; i++, pos++)
 
+static inline u8 mlx5r_gvmi_idx(const struct mlx5r_gvmi *gvmi)
+{
+	return gvmi - gvmi->dev->gvmi;
+}
+
 static inline struct mlx5_core_dev *
 mlx5r_primary_mdev(struct mlx5_ib_dev *dev)
 {
