@@ -2021,6 +2021,32 @@ static void mlx5_ib_disable_lb_mp(struct mlx5_core_dev *master,
 	lb_state->force_enable = false;
 }
 
+static int mlx5r_enable_lb_gvmis(struct mlx5_ib_dev *dev)
+{
+	struct mlx5r_gvmi *gvmi;
+	int err, i;
+
+	mlx5r_for_each_gvmi(dev, gvmi, i) {
+		err = mlx5_nic_vport_update_local_lb(gvmi->mdev, true);
+		if (err)
+			goto out;
+	}
+	return 0;
+
+out:
+	while (--i >= 0)
+		mlx5_nic_vport_update_local_lb(dev->gvmi[i].mdev, false);
+	return err;
+}
+
+static void mlx5r_disable_lb_gvmis(struct mlx5_ib_dev *dev)
+{
+	int i;
+
+	for (i = dev->num_gvmis - 1; i >= 0; i--)
+		mlx5_nic_vport_update_local_lb(dev->gvmi[i].mdev, false);
+}
+
 int mlx5_ib_enable_lb(struct mlx5_ib_dev *dev, bool td, bool qp)
 {
 	int err = 0;
@@ -2037,7 +2063,7 @@ int mlx5_ib_enable_lb(struct mlx5_ib_dev *dev, bool td, bool qp)
 	if (dev->lb.user_td == 2 ||
 	    dev->lb.qps == 1) {
 		if (!dev->lb.enabled) {
-			err = mlx5_nic_vport_update_local_lb(dev->mdev, true);
+			err = mlx5r_enable_lb_gvmis(dev);
 			if (err)
 				goto err_rollback;
 
@@ -2072,7 +2098,7 @@ void mlx5_ib_disable_lb(struct mlx5_ib_dev *dev, bool td, bool qp)
 	if (dev->lb.user_td == 1 &&
 	    dev->lb.qps == 0) {
 		if (dev->lb.enabled) {
-			mlx5_nic_vport_update_local_lb(dev->mdev, false);
+			mlx5r_disable_lb_gvmis(dev);
 			dev->lb.enabled = false;
 		}
 	}
