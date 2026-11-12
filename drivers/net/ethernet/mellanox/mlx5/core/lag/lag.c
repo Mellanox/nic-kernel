@@ -469,9 +469,20 @@ int mlx5_lag_get_dev_index_by_seq(struct mlx5_lag *ldev, int seq)
 	return -ENOENT;
 }
 
+static bool mlx5_lag_need_filter_all(struct mlx5_lag *ldev,
+				     struct lag_fn *fn)
+{
+	if (fn->group_id)
+		return true;
+	if (ldev->mode == MLX5_LAG_MODE_MPESW)
+		return true;
+	return false;
+}
+
 /* Return the appropriate iterator filter for a device in LAG:
  * - SD shared FDB active: iterate only the device's SD group
  * - SD group exists but shared FDB not active: iterate all devices
+ * - MPESW: iterate all devices, as MPESW spans SD secondaries as well
  * - Virt LAG: iterate all devices, since its members are not marked as
  *   ports, as they do not represent a physical port
  * - Otherwise: iterate ports only
@@ -482,7 +493,7 @@ static u32 mlx5_lag_get_filter(struct mlx5_lag *ldev, struct mlx5_core_dev *dev)
 
 	if (fn && fn->sd_fdb_active)
 		return fn->group_id;
-	if (fn && (fn->group_id || ldev->virt_lag))
+	if (fn && (mlx5_lag_need_filter_all(ldev, fn) || ldev->virt_lag))
 		return MLX5_LAG_FILTER_ALL;
 	return MLX5_LAG_FILTER_PORTS;
 }
