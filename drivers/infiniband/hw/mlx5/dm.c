@@ -486,8 +486,10 @@ static int mlx5_dm_icm_dealloc(struct mlx5_ib_ucontext *ctx,
 
 	err = mlx5_dm_sw_icm_dealloc(mdev, type, dm->base.size, ctx->devx_uid,
 				     dm->base.dev_addr, dm->obj_id);
-	if (!err)
-		kfree(dm);
+	if (err)
+		return err;
+
+	kfree(dm);
 	return 0;
 }
 
