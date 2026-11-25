@@ -1204,17 +1204,17 @@ static int get_per_qp_prio(struct mlx5r_gvmi *gvmi,
 		return -EOPNOTSUPP;
 
 	prio = get_opfc_prio(gvmi, per_qp_type);
-	if (prio->flow_table)
-		return 0;
+	if (!prio->flow_table) {
+		ft_attr.prio = priority;
+		ft_attr.max_fte = MLX5_FS_MAX_POOL_SIZE;
+		ft_attr.autogroup.max_num_groups = 1;
+		prio = _get_prio(ns, prio, &ft_attr);
+		if (IS_ERR(prio))
+			return PTR_ERR(prio);
+	}
 
-	ft_attr.prio = priority;
-	ft_attr.max_fte = MLX5_FS_MAX_POOL_SIZE;
-	ft_attr.autogroup.max_num_groups = 1;
-	prio = _get_prio(ns, prio, &ft_attr);
-	if (IS_ERR(prio))
-		return PTR_ERR(prio);
-
-	prio->refcount = 1;
+	/* Take a reference per port counter, put by put_per_qp_prio() */
+	prio->refcount++;
 
 	return 0;
 }
@@ -1509,12 +1509,12 @@ int mlx5_ib_fs_add_op_fc(struct mlx5r_gvmi *gvmi, u32 port_num,
 		goto free;
 	}
 
+	err = get_per_qp_prio(gvmi, type);
+	if (err)
+		goto free;
+
 	prio = get_opfc_prio(gvmi, type);
 	if (!prio->flow_table) {
-		err = get_per_qp_prio(gvmi, type);
-		if (err)
-			goto free;
-
 		ft_attr.prio = priority;
 		ft_attr.max_fte = dev->num_ports * MAX_OPFC_RULES;
 		ft_attr.autogroup.max_num_groups = 1;
