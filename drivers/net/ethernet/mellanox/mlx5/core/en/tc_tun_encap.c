@@ -542,6 +542,12 @@ void mlx5e_detach_encap(struct mlx5e_priv *priv,
 	    MLX5_ESW_DEST_CHAIN_WITH_SRC_PORT_CHANGE)
 		mlx5e_detach_encap_route(priv, flow, out_index);
 
+	/* Leave the destination as parsed, it may be attached again */
+	attr->esw_attr->dests[out_index].flags &=
+		~(MLX5_ESW_DEST_ENCAP_VALID |
+		  MLX5_ESW_DEST_CHAIN_WITH_SRC_PORT_CHANGE);
+	attr->esw_attr->dests[out_index].pkt_reformat = NULL;
+
 	/* flow wasn't fully initialized */
 	if (!e)
 		return;
