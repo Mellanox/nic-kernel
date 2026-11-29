@@ -73,37 +73,45 @@ static int mlx5_MAD_IFC(struct mlx5_ib_dev *dev, int ignore_mkey,
 				port);
 }
 
-static void pma_cnt_ext_assign(struct ib_pma_portcounters_ext *pma_cnt_ext,
-			       void *out)
+static void pma_cnt_ext_add(struct ib_pma_portcounters_ext *pma_cnt_ext,
+			    void *out)
 {
+#define MLX5_GET_CNT(p, cntr)	\
+	MLX5_GET64(query_vport_counter_out, p, cntr)
 #define MLX5_SUM_CNT(p, cntr1, cntr2)	\
-	(MLX5_GET64(query_vport_counter_out, p, cntr1) + \
-	MLX5_GET64(query_vport_counter_out, p, cntr2))
+	(MLX5_GET_CNT(p, cntr1) + MLX5_GET_CNT(p, cntr2))
 
-	pma_cnt_ext->port_xmit_data =
-		cpu_to_be64(MLX5_SUM_CNT(out, transmitted_ib_unicast.octets,
-					 transmitted_ib_multicast.octets) >> 2);
-	pma_cnt_ext->port_rcv_data =
-		cpu_to_be64(MLX5_SUM_CNT(out, received_ib_unicast.octets,
-					 received_ib_multicast.octets) >> 2);
-	pma_cnt_ext->port_xmit_packets =
-		cpu_to_be64(MLX5_SUM_CNT(out, transmitted_ib_unicast.packets,
-					 transmitted_ib_multicast.packets));
-	pma_cnt_ext->port_rcv_packets =
-		cpu_to_be64(MLX5_SUM_CNT(out, received_ib_unicast.packets,
-					 received_ib_multicast.packets));
-	pma_cnt_ext->port_unicast_xmit_packets =
-		MLX5_GET64_BE(query_vport_counter_out,
-			      out, transmitted_ib_unicast.packets);
-	pma_cnt_ext->port_unicast_rcv_packets =
-		MLX5_GET64_BE(query_vport_counter_out,
-			      out, received_ib_unicast.packets);
-	pma_cnt_ext->port_multicast_xmit_packets =
-		MLX5_GET64_BE(query_vport_counter_out,
-			      out, transmitted_ib_multicast.packets);
-	pma_cnt_ext->port_multicast_rcv_packets =
-		MLX5_GET64_BE(query_vport_counter_out,
-			      out, received_ib_multicast.packets);
+	be64_add_cpu(&pma_cnt_ext->port_xmit_data,
+		     MLX5_SUM_CNT(out, transmitted_ib_unicast.octets,
+				  transmitted_ib_multicast.octets) >> 2);
+	be64_add_cpu(&pma_cnt_ext->port_rcv_data,
+		     MLX5_SUM_CNT(out, received_ib_unicast.octets,
+				  received_ib_multicast.octets) >> 2);
+	be64_add_cpu(&pma_cnt_ext->port_xmit_packets,
+		     MLX5_SUM_CNT(out, transmitted_ib_unicast.packets,
+				  transmitted_ib_multicast.packets));
+	be64_add_cpu(&pma_cnt_ext->port_rcv_packets,
+		     MLX5_SUM_CNT(out, received_ib_unicast.packets,
+				  received_ib_multicast.packets));
+	be64_add_cpu(&pma_cnt_ext->port_unicast_xmit_packets,
+		     MLX5_GET_CNT(out, transmitted_ib_unicast.packets));
+	be64_add_cpu(&pma_cnt_ext->port_unicast_rcv_packets,
+		     MLX5_GET_CNT(out, received_ib_unicast.packets));
+	be64_add_cpu(&pma_cnt_ext->port_multicast_xmit_packets,
+		     MLX5_GET_CNT(out, transmitted_ib_multicast.packets));
+	be64_add_cpu(&pma_cnt_ext->port_multicast_rcv_packets,
+		     MLX5_GET_CNT(out, received_ib_multicast.packets));
+}
+
+static int pma_cnt_ext_query(struct mlx5_core_dev *mdev, u32 port_num,
+			     void *out, struct ib_pma_portcounters_ext *cnt)
+{
+	int err;
+
+	err = mlx5_core_query_vport_counter(mdev, 0, 0, port_num, out);
+	if (!err)
+		pma_cnt_ext_add(cnt, out);
+	return err;
 }
 
 static void pma_cnt_assign(struct ib_pma_portcounters *pma_cnt,
@@ -210,10 +218,11 @@ static int process_pma_cmd(struct mlx5_ib_dev *dev, u32 port_num,
 			   const struct ib_mad *in_mad, struct ib_mad *out_mad)
 {
 	struct mlx5_core_dev *mdev;
+	struct mlx5r_gvmi *gvmi;
 	bool native_port = true;
 	u32 mdev_port_num;
 	void *out_cnt;
-	int err;
+	int err, i;
 
 	mdev = mlx5_ib_get_native_port_mdev(dev, port_num, &mdev_port_num);
 	if (!mdev) {
@@ -255,17 +264,23 @@ static int process_pma_cmd(struct mlx5_ib_dev *dev, u32 port_num,
 			goto done;
 		}
 
+		memset(pma_cnt_ext, 0, sizeof(*pma_cnt_ext));
 		if (dev->ib_dev.type == RDMA_DEVICE_TYPE_SMI) {
 			err = query_ib_ppcnt(mdev, mdev_port_num,
 					     port_num, out_cnt, sz, 1);
 			if (!err)
 				pma_cnt_ext_assign_ppcnt(pma_cnt_ext, out_cnt);
+		} else if (mlx5_core_mp_enabled(mdev)) {
+			err = pma_cnt_ext_query(mdev, mdev_port_num, out_cnt,
+						pma_cnt_ext);
 		} else {
-			err = mlx5_core_query_vport_counter(mdev, 0, 0,
-							    mdev_port_num,
-							    out_cnt);
-			if (!err)
-				pma_cnt_ext_assign(pma_cnt_ext, out_cnt);
+			mlx5r_for_each_gvmi(dev, gvmi, i) {
+				err = pma_cnt_ext_query(gvmi->mdev,
+							mdev_port_num, out_cnt,
+							pma_cnt_ext);
+				if (err)
+					break;
+			}
 		}
 	} else {
 		struct ib_pma_portcounters *pma_cnt =
