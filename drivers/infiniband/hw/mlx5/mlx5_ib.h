@@ -311,7 +311,6 @@ struct mlx5_ib_flow_db {
 	struct mlx5_ib_flow_prio	fdb[MLX5_IB_NUM_FDB_FTS];
 	struct mlx5_ib_flow_prio	rdma_rx[MLX5_IB_NUM_FLOW_FT];
 	struct mlx5_ib_flow_prio	rdma_tx[MLX5_IB_NUM_FLOW_FT];
-	struct mlx5_ib_flow_prio	opfcs[MLX5_IB_OPCOUNTER_MAX];
 	struct mlx5_ib_flow_prio        *rdma_transport_rx[MLX5_RDMA_TRANSPORT_BYPASS_PRIO];
 	struct mlx5_ib_flow_prio        *rdma_transport_tx[MLX5_RDMA_TRANSPORT_BYPASS_PRIO];
 	struct mlx5_ib_flow_prio        *nic_rx_class[MLX5_RDMA_TRANSPORT_BYPASS_PRIO];
@@ -826,14 +825,16 @@ struct mlx5_ib_counters {
 	u32 num_ext_ppcnt_counters;
 	u32 num_op_counters;
 	u16 set_id[MLX5_IB_MAX_GVMIS];
-	struct mlx5_ib_op_fc opfcs[MLX5_IB_OPCOUNTER_MAX];
+	struct mlx5_ib_op_fc opfcs[MLX5_IB_MAX_GVMIS][MLX5_IB_OPCOUNTER_MAX];
 };
 
-int mlx5_ib_fs_add_op_fc(struct mlx5_ib_dev *dev, u32 port_num,
+struct mlx5r_gvmi;
+
+int mlx5_ib_fs_add_op_fc(struct mlx5r_gvmi *gvmi, u32 port_num,
 			 struct mlx5_ib_op_fc *opfc,
 			 enum mlx5_ib_optional_counter_type type);
 
-void mlx5_ib_fs_remove_op_fc(struct mlx5_ib_dev *dev,
+void mlx5_ib_fs_remove_op_fc(struct mlx5r_gvmi *gvmi,
 			     struct mlx5_ib_op_fc *opfc,
 			     enum mlx5_ib_optional_counter_type type);
 
@@ -843,7 +844,7 @@ int mlx5r_fs_bind_op_fc(struct ib_qp *qp,
 
 void mlx5r_fs_unbind_op_fc(struct ib_qp *qp, struct xarray *qpn_opfc_xa);
 
-void mlx5r_fs_destroy_fcs(struct mlx5_ib_dev *dev,
+void mlx5r_fs_destroy_fcs(struct mlx5_core_dev *mdev,
 			  struct mlx5_fc *fc_arr[MLX5_IB_OPCOUNTER_MAX]);
 
 struct mlx5_ib_multiport_info;
@@ -1110,6 +1111,10 @@ struct mlx5_macsec {
 	struct notifier_block blocking_events_nb;
 };
 
+struct mlx5r_gvmi_flow_db {
+	struct mlx5_ib_flow_prio	opfc_prios[MLX5_IB_OPCOUNTER_MAX];
+};
+
 struct mlx5r_gvmi {
 	struct mlx5_ib_dev	*dev;
 	struct mlx5_core_dev	*mdev;
@@ -1120,6 +1125,7 @@ struct mlx5r_gvmi {
 	struct xarray		odp_mkeys;
 	struct mlx5_special_mkeys	mkeys;
 	struct mlx5_ib_resources	devr;
+	struct mlx5r_gvmi_flow_db	*flow_db;
 };
 
 struct mlx5_ib_dev {
