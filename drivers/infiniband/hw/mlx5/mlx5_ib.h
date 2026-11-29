@@ -1153,6 +1153,7 @@ struct mlx5_ib_dev {
 	/* sync used page count stats
 	 */
 	struct mlx5_ib_port_resources	port_res[2];
+	struct ida			counter_ida;
 
 	atomic_t			mkey_var;
 	/* Prevents soft lock on massive reg MRs */
