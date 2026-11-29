@@ -605,7 +605,10 @@ struct device_physical_location {
  * @DEV_FLAG_OFFLINE_DISABLED: If set, the device is permanently online.
  * @DEV_FLAG_OFFLINE: Set after successful invocation of bus type's .offline().
  * @DEV_FLAG_DMA_SWIOTLB_USED: The device has used SWIOTLB, so
- *		@DEV_FLAG_DMA_SKIP_SYNC is not set for it again.
+ *		@DEV_FLAG_DMA_SKIP_SYNC and @DEV_FLAG_DMA_SKIP_UNMAP are not
+ *		set for it again.
+ * @DEV_FLAG_DMA_SKIP_UNMAP: DMA unmap operations can be skipped: the device is
+ *		mapped directly, is DMA coherent and has not used SWIOTLB.
  * @DEV_FLAG_COUNT: Number of defined struct_device_flags.
  */
 enum struct_device_flags {
@@ -620,6 +623,7 @@ enum struct_device_flags {
 	DEV_FLAG_OFFLINE_DISABLED = 8,
 	DEV_FLAG_OFFLINE = 9,
 	DEV_FLAG_DMA_SWIOTLB_USED = 10,
+	DEV_FLAG_DMA_SKIP_UNMAP = 11,
 
 	DEV_FLAG_COUNT
 };
@@ -838,6 +842,7 @@ __create_dev_flag_accessors(of_node_reused, DEV_FLAG_OF_NODE_REUSED);
 __create_dev_flag_accessors(offline_disabled, DEV_FLAG_OFFLINE_DISABLED);
 __create_dev_flag_accessors(offline, DEV_FLAG_OFFLINE);
 __create_dev_flag_accessors(dma_swiotlb_used, DEV_FLAG_DMA_SWIOTLB_USED);
+__create_dev_flag_accessors(dma_skip_unmap, DEV_FLAG_DMA_SKIP_UNMAP);
 
 #undef __create_dev_flag_accessors
 
