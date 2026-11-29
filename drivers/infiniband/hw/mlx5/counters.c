@@ -237,20 +237,31 @@ static const struct mlx5_ib_counters *get_counters(struct mlx5_ib_dev *dev,
 	       &dev->port[1].cnts : &dev->port[port_num - 1].cnts;
 }
 
+static u16 get_counters_id(struct mlx5r_gvmi *gvmi, u32 port_num)
+{
+	const struct mlx5_ib_counters *cnts;
+
+	cnts = get_counters(gvmi->dev, port_num + 1);
+	return cnts->set_id[mlx5r_gvmi_idx(gvmi)];
+}
+
 /**
  * mlx5_ib_get_counters_id - Returns counters id to use for device+port
- * @dev:	Pointer to mlx5 IB device
+ * @pd:		Protection domain of the counted object
  * @port_num:	Zero based port number
  *
  * mlx5_ib_get_counters_id() Returns counters set id to use for given
  * device port combination in switchdev and non switchdev mode of the
  * parent device.
  */
-u16 mlx5_ib_get_counters_id(struct mlx5_ib_dev *dev, u32 port_num)
+u16 mlx5_ib_get_counters_id(struct ib_pd *pd, u32 port_num)
 {
-	const struct mlx5_ib_counters *cnts = get_counters(dev, port_num + 1);
+	return get_counters_id(to_mpd(pd)->gvmi, port_num);
+}
 
-	return cnts->set_id;
+u16 mlx5r_uctx_counters_id(struct mlx5_ib_ucontext *uctx, u32 port_num)
+{
+	return get_counters_id(uctx->gvmi, port_num);
 }
 
 static struct rdma_hw_stats *do_alloc_stats(const struct mlx5_ib_counters *cnts)
@@ -292,28 +303,43 @@ mlx5_ib_alloc_hw_port_stats(struct ib_device *ibdev, u32 port_num)
 	return do_alloc_stats(cnts);
 }
 
-static int mlx5_ib_query_q_counters(struct mlx5_core_dev *mdev,
+static int mlx5_ib_query_q_counters(struct mlx5_ib_dev *dev,
 				    const struct mlx5_ib_counters *cnts,
 				    struct rdma_hw_stats *stats,
-				    u16 set_id)
+				    const u16 *set_id)
 {
 	u32 out[MLX5_ST_SZ_DW(query_q_counter_out)] = {};
 	u32 in[MLX5_ST_SZ_DW(query_q_counter_in)] = {};
+	struct mlx5r_gvmi *gvmi;
+	int ret = 0, i, j;
 	__be32 val;
-	int ret, i;
+	u64 *sum;
+
+	/* Leave the values unchanged unless every core device answered */
+	sum = kcalloc(cnts->num_q_counters, sizeof(*sum), GFP_KERNEL);
+	if (!sum)
+		return -ENOMEM;
 
 	MLX5_SET(query_q_counter_in, in, opcode, MLX5_CMD_OP_QUERY_Q_COUNTER);
-	MLX5_SET(query_q_counter_in, in, counter_set_id, set_id);
-	ret = mlx5_cmd_exec_inout(mdev, query_q_counter, in, out);
-	if (ret)
-		return ret;
+	mlx5r_for_each_gvmi(dev, gvmi, j) {
+		if (!set_id[j])
+			continue;
 
-	for (i = 0; i < cnts->num_q_counters; i++) {
-		val = *(__be32 *)((void *)out + cnts->offsets[i]);
-		stats->value[i] = (u64)be32_to_cpu(val);
+		MLX5_SET(query_q_counter_in, in, counter_set_id, set_id[j]);
+		ret = mlx5_cmd_exec_inout(gvmi->mdev, query_q_counter, in, out);
+		if (ret)
+			goto out;
+
+		for (i = 0; i < cnts->num_q_counters; i++) {
+			val = *(__be32 *)((void *)out + cnts->offsets[i]);
+			sum[i] += be32_to_cpu(val);
+		}
 	}
 
-	return 0;
+	memcpy(stats->value, sum, cnts->num_q_counters * sizeof(*sum));
+out:
+	kfree(sum);
+	return ret;
 }
 
 static int mlx5_ib_query_ext_ppcnt_counters(struct mlx5_ib_dev *dev,
@@ -403,8 +429,7 @@ static int do_get_hw_stats(struct ib_device *ibdev,
 		ret = mlx5_ib_query_q_counters_vport(dev, port_num - 1, cnts,
 						     stats);
 	else
-		ret = mlx5_ib_query_q_counters(dev->mdev, cnts, stats,
-					       cnts->set_id);
+		ret = mlx5_ib_query_q_counters(dev, cnts, stats, cnts->set_id);
 	if (ret)
 		return ret;
 
@@ -590,10 +615,10 @@ static int mlx5_ib_counter_update_stats(struct rdma_counter *counter)
 {
 	struct mlx5_ib_dev *dev = to_dev(counter->device);
 	const struct mlx5_ib_counters *cnts = get_counters(dev, counter->port);
+	u16 set_id[MLX5_IB_MAX_GVMIS] = { counter->id };
 	int ret;
 
-	ret = mlx5_ib_query_q_counters(dev->mdev, cnts, counter->stats,
-				       counter->id);
+	ret = mlx5_ib_query_q_counters(dev, cnts, counter->stats, set_id);
 	if (ret)
 		return ret;
 
@@ -922,6 +947,7 @@ static void mlx5_ib_dealloc_counters(struct mlx5_ib_dev *dev)
 	u32 in[MLX5_ST_SZ_DW(dealloc_q_counter_in)] = {};
 	int num_cnt_ports = dev->num_ports;
 	struct mlx5_ib_op_fc *in_use_opfc;
+	struct mlx5r_gvmi *gvmi;
 	int i, j;
 
 	if (is_mdev_switchdev_mode(dev->mdev))
@@ -931,10 +957,13 @@ static void mlx5_ib_dealloc_counters(struct mlx5_ib_dev *dev)
 		 MLX5_CMD_OP_DEALLOC_Q_COUNTER);
 
 	for (i = 0; i < num_cnt_ports; i++) {
-		if (dev->port[i].cnts.set_id) {
+		mlx5r_for_each_gvmi(dev, gvmi, j) {
+			if (!dev->port[i].cnts.set_id[j])
+				continue;
+
 			MLX5_SET(dealloc_q_counter_in, in, counter_set_id,
-				 dev->port[i].cnts.set_id);
-			mlx5_cmd_exec_in(dev->mdev, dealloc_q_counter, in);
+				 dev->port[i].cnts.set_id[j]);
+			mlx5_cmd_exec_in(gvmi->mdev, dealloc_q_counter, in);
 		}
 		kfree(dev->port[i].cnts.descs);
 		kfree(dev->port[i].cnts.offsets);
@@ -962,8 +991,9 @@ static int mlx5_ib_alloc_counters(struct mlx5_ib_dev *dev)
 	u32 out[MLX5_ST_SZ_DW(alloc_q_counter_out)] = {};
 	u32 in[MLX5_ST_SZ_DW(alloc_q_counter_in)] = {};
 	int num_cnt_ports = dev->num_ports;
+	struct mlx5r_gvmi *gvmi;
 	int err = 0;
-	int i;
+	int i, j;
 	bool is_shared;
 
 	MLX5_SET(alloc_q_counter_in, in, opcode, MLX5_CMD_OP_ALLOC_Q_COUNTER);
@@ -989,16 +1019,20 @@ static int mlx5_ib_alloc_counters(struct mlx5_ib_dev *dev)
 		MLX5_SET(alloc_q_counter_in, in, uid,
 			 is_shared ? MLX5_SHARED_RESOURCE_UID : 0);
 
-		err = mlx5_cmd_exec_inout(dev->mdev, alloc_q_counter, in, out);
-		if (err) {
-			mlx5_ib_warn(dev,
-				     "couldn't allocate queue counter for port %d, err %d\n",
-				     i + 1, err);
-			goto err_alloc;
-		}
+		mlx5r_for_each_gvmi(dev, gvmi, j) {
+			err = mlx5_cmd_exec_inout(gvmi->mdev, alloc_q_counter,
+						  in, out);
+			if (err) {
+				mlx5_ib_warn(dev,
+					     "couldn't allocate queue counter for port %d, err %d\n",
+					     i + 1, err);
+				goto err_alloc;
+			}
 
-		dev->port[i].cnts.set_id =
-			MLX5_GET(alloc_q_counter_out, out, counter_set_id);
+			dev->port[i].cnts.set_id[j] =
+				MLX5_GET(alloc_q_counter_out, out,
+					 counter_set_id);
+		}
 	}
 	return 0;
 

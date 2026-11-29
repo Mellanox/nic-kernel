@@ -4262,7 +4262,6 @@ static int __mlx5_ib_qp_set_counter(struct ib_qp *qp,
 				    struct rdma_counter *counter)
 {
 	struct mlx5_core_dev *mdev = qp_to_mdev(qp);
-	struct mlx5_ib_dev *dev = to_dev(qp->device);
 	u32 in[MLX5_ST_SZ_DW(rts2rts_qp_in)] = {};
 	struct mlx5_ib_qp *mqp = to_mqp(qp);
 	struct mlx5_ib_qp_base *base;
@@ -4272,7 +4271,8 @@ static int __mlx5_ib_qp_set_counter(struct ib_qp *qp,
 	if (counter)
 		set_id = counter->id;
 	else
-		set_id = mlx5_ib_get_counters_id(dev, mqp->port - 1);
+		set_id = mlx5_ib_get_counters_id(ibqp_to_pd(qp),
+						 mqp->port - 1);
 
 	if (mqp->type == IB_QPT_RAW_PACKET)
 		return __mlx5_ib_qp_set_raw_qp_counter(mqp, set_id);
@@ -4505,7 +4505,8 @@ static int __mlx5_ib_modify_qp(struct ib_qp *ibqp,
 		if (ibqp->counter)
 			set_id = ibqp->counter->id;
 		else
-			set_id = mlx5_ib_get_counters_id(dev, port_num);
+			set_id = mlx5_ib_get_counters_id(ibqp_to_pd(ibqp),
+							 port_num);
 		MLX5_SET(qpc, qpc, counter_set_id, set_id);
 	}
 
@@ -4759,7 +4760,7 @@ static int mlx5_ib_modify_dct(struct ib_qp *ibqp, struct ib_qp_attr *attr,
 		else
 			MLX5_SET(dctc, dctc, port, attr->port_num);
 
-		set_id = mlx5_ib_get_counters_id(dev, attr->port_num - 1);
+		set_id = mlx5_ib_get_counters_id(ibqp->pd, attr->port_num - 1);
 		MLX5_SET(dctc, dctc, counter_set_id, set_id);
 
 		qp->port = attr->port_num;
@@ -5862,7 +5863,7 @@ int mlx5_ib_modify_wq(struct ib_wq *wq, struct ib_wq_attr *wq_attr,
 	if (curr_wq_state == IB_WQS_RESET && wq_state == IB_WQS_RDY) {
 		u16 set_id;
 
-		set_id = mlx5_ib_get_counters_id(dev, 0);
+		set_id = mlx5_ib_get_counters_id(wq->pd, 0);
 		if (MLX5_CAP_GEN(mdev, modify_rq_counter_set_id)) {
 			MLX5_SET64(modify_rq_in, in, modify_bitmask,
 				   MLX5_MODIFY_RQ_IN_MODIFY_BITMASK_RQ_COUNTER_SET_ID);
