@@ -1606,9 +1606,11 @@ phys_addr_t swiotlb_tbl_map_single(struct device *dev, phys_addr_t orig_addr,
 
 	/*
 	 * If dma_skip_sync was set, reset it on first SWIOTLB buffer
-	 * mapping to always sync SWIOTLB buffers.
+	 * mapping to always sync SWIOTLB buffers. The same goes for
+	 * dma_skip_unmap: SWIOTLB buffers must always be unmapped.
 	 */
 	dma_reset_need_sync(dev);
+	dma_reset_skip_unmap(dev);
 
 	/*
 	 * Save away the mapping from the original address to the DMA address.

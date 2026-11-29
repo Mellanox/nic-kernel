@@ -203,7 +203,7 @@ dma_addr_t dma_map_page_attrs(struct device *dev, struct page *page,
 }
 EXPORT_SYMBOL(dma_map_page_attrs);
 
-void dma_unmap_phys(struct device *dev, dma_addr_t addr, size_t size,
+void __dma_unmap_phys(struct device *dev, dma_addr_t addr, size_t size,
 		enum dma_data_direction dir, unsigned long attrs)
 {
 	const struct dma_map_ops *ops = get_dma_ops(dev);
@@ -225,17 +225,17 @@ void dma_unmap_phys(struct device *dev, dma_addr_t addr, size_t size,
 	trace_dma_unmap_phys(dev, addr, size, dir, attrs);
 	debug_dma_unmap_phys(dev, addr, size, dir, attrs);
 }
-EXPORT_SYMBOL_GPL(dma_unmap_phys);
+EXPORT_SYMBOL_GPL(__dma_unmap_phys);
 
-void dma_unmap_page_attrs(struct device *dev, dma_addr_t addr, size_t size,
+void __dma_unmap_page_attrs(struct device *dev, dma_addr_t addr, size_t size,
 		 enum dma_data_direction dir, unsigned long attrs)
 {
 	if (unlikely(attrs & DMA_ATTR_MMIO))
 		return;
 
-	dma_unmap_phys(dev, addr, size, dir, attrs);
+	__dma_unmap_phys(dev, addr, size, dir, attrs);
 }
-EXPORT_SYMBOL(dma_unmap_page_attrs);
+EXPORT_SYMBOL(__dma_unmap_page_attrs);
 
 static int __dma_map_sg_attrs(struct device *dev, struct scatterlist *sg,
 	 int nents, enum dma_data_direction dir, unsigned long attrs)
@@ -959,6 +959,21 @@ bool dma_pci_p2pdma_supported(struct device *dev)
 }
 EXPORT_SYMBOL_GPL(dma_pci_p2pdma_supported);
 
+static void dma_setup_skip_unmap(struct device *dev)
+{
+	const struct dma_map_ops *ops = get_dma_ops(dev);
+
+	/*
+	 * A direct mapping of a DMA coherent device has nothing to unmap.
+	 * dma_skip_unmap will be reset to %false on first SWIOTLB buffer
+	 * mapping, if any.
+	 */
+	if (dma_map_direct(dev, ops) && dev_is_dma_coherent(dev))
+		dev_set_dma_skip_unmap(dev);
+	else
+		dev_clear_dma_skip_unmap(dev);
+}
+
 int dma_set_mask(struct device *dev, u64 mask)
 {
 	/*
@@ -973,6 +988,7 @@ int dma_set_mask(struct device *dev, u64 mask)
 	arch_dma_set_mask(dev, mask);
 	*dev->dma_mask = mask;
 	dma_setup_need_sync(dev);
+	dma_setup_skip_unmap(dev);
 
 	return 0;
 }

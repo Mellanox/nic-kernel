@@ -247,6 +247,13 @@ static inline void dma_reset_need_sync(struct device *dev)
 #endif
 }
 
+static inline void dma_reset_skip_unmap(struct device *dev)
+{
+	/* Reset it only once so that the function can be called on hotpath */
+	if (unlikely(dev_dma_skip_unmap(dev)))
+		dev_clear_dma_skip_unmap(dev);
+}
+
 /*
  * Check whether potential kmalloc() buffers are safe for non-coherent DMA.
  */
