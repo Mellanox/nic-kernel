@@ -20,8 +20,8 @@ struct mlx5_rdma_counter {
 	struct rdma_counter rdma_counter;
 
 	u16 set_id[MLX5_IB_MAX_GVMIS];
-	struct mlx5_fc *fc[MLX5_IB_OPCOUNTER_MAX];
-	struct xarray qpn_opfc_xa;
+	struct mlx5_fc *fc[MLX5_IB_MAX_GVMIS][MLX5_IB_OPCOUNTER_MAX];
+	struct xarray qpn_opfc_xa[MLX5_IB_MAX_GVMIS];
 };
 
 static struct mlx5_rdma_counter *to_mcounter(struct rdma_counter *counter)
@@ -497,18 +497,29 @@ static int do_per_qp_get_op_stat(struct rdma_counter *counter)
 	struct mlx5_ib_dev *dev = to_dev(counter->device);
 	const struct mlx5_ib_counters *cnts = get_counters(dev, counter->port);
 	struct mlx5_rdma_counter *mcounter = to_mcounter(counter);
-	int i, ret, index, num_hw_counters;
-	u64 packets = 0, bytes = 0;
+	int i, j, ret, index, num_hw_counters;
+	u64 packets = 0, bytes = 0, value;
+	struct mlx5r_gvmi *gvmi;
+	bool found;
 
 	for (i = MLX5_IB_OPCOUNTER_CC_RX_CE_PKTS_PER_QP;
 	     i <= MLX5_IB_OPCOUNTER_RDMA_RX_BYTES_PER_QP; i++) {
-		if (!mcounter->fc[i])
-			continue;
+		found = false;
+		value = 0;
+		mlx5r_for_each_gvmi(dev, gvmi, j) {
+			if (!mcounter->fc[j][i])
+				continue;
 
-		ret = mlx5_fc_query(dev->mdev, mcounter->fc[i],
-				    &packets, &bytes);
-		if (ret)
-			return ret;
+			ret = mlx5_fc_query(gvmi->mdev, mcounter->fc[j][i],
+					    &packets, &bytes);
+			if (ret)
+				return ret;
+
+			value += is_rdma_bytes_counter(i) ? bytes : packets;
+			found = true;
+		}
+		if (!found)
+			continue;
 
 		num_hw_counters = cnts->num_q_counters +
 				  cnts->num_cong_counters +
@@ -517,11 +528,7 @@ static int do_per_qp_get_op_stat(struct rdma_counter *counter)
 		index = i - MLX5_IB_OPCOUNTER_CC_RX_CE_PKTS_PER_QP +
 			num_hw_counters;
 
-		if (is_rdma_bytes_counter(i))
-			counter->stats->value[index] = bytes;
-		else
-			counter->stats->value[index] = packets;
-
+		counter->stats->value[index] = value;
 		clear_bit(index, counter->stats->is_disabled);
 	}
 	return 0;
@@ -533,30 +540,35 @@ static int do_get_op_stat(struct ib_device *ibdev,
 {
 	struct mlx5_ib_dev *dev = to_dev(ibdev);
 	const struct mlx5_ib_counters *cnts;
-	const struct mlx5_ib_op_fc *opfcs;
+	struct mlx5r_gvmi *gvmi;
 	u64 packets, bytes;
+	struct mlx5_fc *fc;
+	u64 total = 0;
 	u32 type;
-	int ret;
+	int ret, i;
 
 	cnts = get_counters(dev, port_num);
 
-	opfcs = cnts->opfcs;
 	type = *(u32 *)cnts->descs[index].priv;
 	if (type >= MLX5_IB_OPCOUNTER_MAX)
 		return -EINVAL;
 
-	if (!opfcs[type].fc)
+	/* An optional counter is enabled on all core devices or on none */
+	if (!cnts->opfcs[0][type].fc)
 		goto out;
 
-	ret = mlx5_fc_query(dev->mdev, opfcs[type].fc,
-			    &packets, &bytes);
-	if (ret)
-		return ret;
+	mlx5r_for_each_gvmi(dev, gvmi, i) {
+		fc = cnts->opfcs[i][type].fc;
+		if (!fc)
+			continue;
 
-	if (is_rdma_bytes_counter(type))
-		stats->value[index] = bytes;
-	else
-		stats->value[index] = packets;
+		ret = mlx5_fc_query(gvmi->mdev, fc, &packets, &bytes);
+		if (ret)
+			return ret;
+
+		total += is_rdma_bytes_counter(type) ? bytes : packets;
+	}
+	stats->value[index] = total;
 out:
 	return index;
 }
@@ -646,6 +658,7 @@ static int mlx5r_counter_dealloc_set(struct mlx5_rdma_counter *mcounter,
 	u32 in[MLX5_ST_SZ_DW(dealloc_q_counter_in)] = {};
 	u32 idx = mlx5r_gvmi_idx(gvmi);
 
+	mlx5r_fs_destroy_fcs(gvmi->mdev, mcounter->fc[idx]);
 	MLX5_SET(dealloc_q_counter_in, in, opcode,
 		 MLX5_CMD_OP_DEALLOC_Q_COUNTER);
 	MLX5_SET(dealloc_q_counter_in, in, counter_set_id,
@@ -664,9 +677,8 @@ static int mlx5_ib_counter_dealloc(struct rdma_counter *counter)
 	if (!counter->id)
 		return 0;
 
-	WARN_ON(!xa_empty(&mcounter->qpn_opfc_xa));
-	mlx5r_fs_destroy_fcs(dev, mcounter->fc);
 	mlx5r_for_each_gvmi(dev, gvmi, i) {
+		WARN_ON(!xa_empty(&mcounter->qpn_opfc_xa[i]));
 		if (!mcounter->set_id[i])
 			continue;
 
@@ -718,8 +730,8 @@ static int mlx5_ib_counter_bind_qp(struct rdma_counter *counter,
 	if (!counter->mode.bind_opcnt)
 		return 0;
 
-	err = mlx5r_fs_bind_op_fc(qp, mcounter->fc, &mcounter->qpn_opfc_xa,
-				  port);
+	err = mlx5r_fs_bind_op_fc(qp, mcounter->fc[idx],
+				  &mcounter->qpn_opfc_xa[idx], port);
 	if (err)
 		goto fail_bind_op_fc;
 
@@ -743,11 +755,12 @@ static int mlx5_ib_counter_unbind_qp(struct ib_qp *qp, u32 port)
 {
 	struct rdma_counter *counter = qp->counter;
 	struct mlx5_rdma_counter *mcounter;
+	u32 idx = qp_gvmi_idx(qp);
 	int err;
 
 	mcounter = to_mcounter(counter);
 
-	mlx5r_fs_unbind_op_fc(qp, &mcounter->qpn_opfc_xa);
+	mlx5r_fs_unbind_op_fc(qp, &mcounter->qpn_opfc_xa[idx]);
 
 	err = mlx5_ib_qp_set_counter(qp, NULL);
 	if (err)
@@ -757,8 +770,8 @@ static int mlx5_ib_counter_unbind_qp(struct ib_qp *qp, u32 port)
 
 fail_set_counter:
 	if (counter->mode.bind_opcnt)
-		mlx5r_fs_bind_op_fc(qp, mcounter->fc,
-				    &mcounter->qpn_opfc_xa, port);
+		mlx5r_fs_bind_op_fc(qp, mcounter->fc[idx],
+				    &mcounter->qpn_opfc_xa[idx], port);
 	return err;
 }
 
@@ -992,9 +1005,9 @@ static void mlx5_ib_dealloc_counters(struct mlx5_ib_dev *dev)
 {
 	u32 in[MLX5_ST_SZ_DW(dealloc_q_counter_in)] = {};
 	int num_cnt_ports = dev->num_ports;
-	struct mlx5_ib_op_fc *in_use_opfc;
+	struct mlx5_ib_op_fc *in_use, *opfcs;
 	struct mlx5r_gvmi *gvmi;
-	int i, j;
+	int i, j, k;
 
 	if (is_mdev_switchdev_mode(dev->mdev))
 		num_cnt_ports = min(2, num_cnt_ports);
@@ -1014,20 +1027,21 @@ static void mlx5_ib_dealloc_counters(struct mlx5_ib_dev *dev)
 		kfree(dev->port[i].cnts.descs);
 		kfree(dev->port[i].cnts.offsets);
 
-		for (j = 0; j < MLX5_IB_OPCOUNTER_MAX; j++) {
-			if (!dev->port[i].cnts.opfcs[j].fc)
-				continue;
+		mlx5r_for_each_gvmi(dev, gvmi, k) {
+			opfcs = dev->port[i].cnts.opfcs[k];
+			for (j = 0; j < MLX5_IB_OPCOUNTER_MAX; j++) {
+				if (!opfcs[j].fc)
+					continue;
 
-			if (mlx5r_is_opfc_shared_and_in_use(
-				    dev->port[i].cnts.opfcs, j, &in_use_opfc))
-				goto skip;
+				if (mlx5r_is_opfc_shared_and_in_use(opfcs, j,
+								    &in_use))
+					goto skip;
 
-			mlx5_ib_fs_remove_op_fc(dev,
-						&dev->port[i].cnts.opfcs[j], j);
-			mlx5_fc_destroy(dev->mdev,
-					dev->port[i].cnts.opfcs[j].fc);
+				mlx5_ib_fs_remove_op_fc(gvmi, &opfcs[j], j);
+				mlx5_fc_destroy(gvmi->mdev, opfcs[j].fc);
 skip:
-			dev->port[i].cnts.opfcs[j].fc = NULL;
+				opfcs[j].fc = NULL;
+			}
 		}
 	}
 }
@@ -1220,14 +1234,65 @@ void mlx5_ib_counters_clear_description(struct ib_counters *counters)
 	mutex_unlock(&mcounters->mcntrs_mutex);
 }
 
+static int mlx5r_modify_gvmi_stat(struct mlx5r_gvmi *gvmi, u32 port,
+				  u32 type, bool enable)
+{
+	struct mlx5_ib_counters *cnts = &gvmi->dev->port[port - 1].cnts;
+	struct mlx5_ib_op_fc *opfcs = cnts->opfcs[mlx5r_gvmi_idx(gvmi)];
+	struct mlx5_ib_op_fc *opfc = &opfcs[type], *in_use_opfc;
+	int ret;
+
+	if (enable) {
+		if (opfc->fc)
+			return -EEXIST;
+
+		if (mlx5r_is_opfc_shared_and_in_use(opfcs, type,
+						    &in_use_opfc)) {
+			opfc->fc = in_use_opfc->fc;
+			opfc->rule[0] = in_use_opfc->rule[0];
+			return 0;
+		}
+
+		opfc->fc = mlx5_fc_create(gvmi->mdev, false);
+		if (IS_ERR(opfc->fc)) {
+			ret = PTR_ERR(opfc->fc);
+			opfc->fc = NULL;
+			return ret;
+		}
+
+		ret = mlx5_ib_fs_add_op_fc(gvmi, port, opfc, type);
+		if (ret) {
+			mlx5_fc_destroy(gvmi->mdev, opfc->fc);
+			opfc->fc = NULL;
+		}
+		return ret;
+	}
+
+	if (!opfc->fc)
+		return -EINVAL;
+
+	if (mlx5r_is_opfc_shared_and_in_use(opfcs, type, &in_use_opfc))
+		goto out;
+
+	mlx5_ib_fs_remove_op_fc(gvmi, opfc, type);
+	mlx5_fc_destroy(gvmi->mdev, opfc->fc);
+out:
+	opfc->fc = NULL;
+	return 0;
+}
+
+/*
+ * An optional counter is enabled or disabled on all core devices, so a request
+ * that does not match the state of the device fails on the first one.
+ */
 static int mlx5_ib_modify_stat(struct ib_device *device, u32 port,
 			       unsigned int index, bool enable)
 {
 	struct mlx5_ib_dev *dev = to_dev(device);
-	struct mlx5_ib_op_fc *opfc, *in_use_opfc;
 	struct mlx5_ib_counters *cnts;
 	u32 num_hw_counters, type;
-	int ret;
+	struct mlx5r_gvmi *gvmi;
+	int ret, i;
 
 	cnts = &dev->port[port - 1].cnts;
 	num_hw_counters = cnts->num_q_counters + cnts->num_cong_counters +
@@ -1243,49 +1308,26 @@ static int mlx5_ib_modify_stat(struct ib_device *device, u32 port,
 	if (type >= MLX5_IB_OPCOUNTER_MAX)
 		return -EINVAL;
 
-	opfc = &cnts->opfcs[type];
-
-	if (enable) {
-		if (opfc->fc)
-			return -EEXIST;
-
-		if (mlx5r_is_opfc_shared_and_in_use(cnts->opfcs, type,
-						    &in_use_opfc)) {
-			opfc->fc = in_use_opfc->fc;
-			opfc->rule[0] = in_use_opfc->rule[0];
-			return 0;
-		}
-
-		opfc->fc = mlx5_fc_create(dev->mdev, false);
-		if (IS_ERR(opfc->fc))
-			return PTR_ERR(opfc->fc);
-
-		ret = mlx5_ib_fs_add_op_fc(dev, port, opfc, type);
-		if (ret) {
-			mlx5_fc_destroy(dev->mdev, opfc->fc);
-			opfc->fc = NULL;
-		}
-		return ret;
+	mlx5r_for_each_gvmi(dev, gvmi, i) {
+		ret = mlx5r_modify_gvmi_stat(gvmi, port, type, enable);
+		if (ret)
+			goto err;
 	}
-
-	if (!opfc->fc)
-		return -EINVAL;
-
-	if (mlx5r_is_opfc_shared_and_in_use(cnts->opfcs, type, &in_use_opfc))
-		goto out;
-
-	mlx5_ib_fs_remove_op_fc(dev, opfc, type);
-	mlx5_fc_destroy(dev->mdev, opfc->fc);
-out:
-	opfc->fc = NULL;
 	return 0;
+
+err:
+	while (--i >= 0)
+		mlx5r_modify_gvmi_stat(&dev->gvmi[i], port, type, !enable);
+	return ret;
 }
 
 static void mlx5_ib_counter_init(struct rdma_counter *counter)
 {
 	struct mlx5_rdma_counter *mcounter = to_mcounter(counter);
+	int i;
 
-	xa_init(&mcounter->qpn_opfc_xa);
+	for (i = 0; i < MLX5_IB_MAX_GVMIS; i++)
+		xa_init(&mcounter->qpn_opfc_xa[i]);
 }
 
 static const struct ib_device_ops hw_stats_ops = {
