@@ -4269,7 +4269,7 @@ static int __mlx5_ib_qp_set_counter(struct ib_qp *qp,
 	u32 *qpc;
 
 	if (counter)
-		set_id = counter->id;
+		set_id = mlx5r_counter_set_id(counter, qp);
 	else
 		set_id = mlx5_ib_get_counters_id(ibqp_to_pd(qp),
 						 mqp->port - 1);
@@ -4503,7 +4503,8 @@ static int __mlx5_ib_modify_qp(struct ib_qp *ibqp,
 			port_num = 0;
 
 		if (ibqp->counter)
-			set_id = ibqp->counter->id;
+			set_id = mlx5r_counter_set_id(ibqp->counter,
+						      ibqp);
 		else
 			set_id = mlx5_ib_get_counters_id(ibqp_to_pd(ibqp),
 							 port_num);

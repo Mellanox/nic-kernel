@@ -19,6 +19,7 @@ struct mlx5_ib_counter {
 struct mlx5_rdma_counter {
 	struct rdma_counter rdma_counter;
 
+	u16 set_id[MLX5_IB_MAX_GVMIS];
 	struct mlx5_fc *fc[MLX5_IB_OPCOUNTER_MAX];
 	struct xarray qpn_opfc_xa;
 };
@@ -26,6 +27,16 @@ struct mlx5_rdma_counter {
 static struct mlx5_rdma_counter *to_mcounter(struct rdma_counter *counter)
 {
 	return container_of(counter, struct mlx5_rdma_counter, rdma_counter);
+}
+
+static u32 qp_gvmi_idx(struct ib_qp *qp)
+{
+	return mlx5r_gvmi_idx(ibqp_to_gvmi(qp));
+}
+
+u16 mlx5r_counter_set_id(struct rdma_counter *counter, struct ib_qp *qp)
+{
+	return to_mcounter(counter)->set_id[qp_gvmi_idx(qp)];
 }
 
 #define INIT_Q_COUNTER(_name)		\
@@ -613,12 +624,13 @@ mlx5_ib_counter_alloc_stats(struct rdma_counter *counter)
 
 static int mlx5_ib_counter_update_stats(struct rdma_counter *counter)
 {
+	struct mlx5_rdma_counter *mcounter = to_mcounter(counter);
 	struct mlx5_ib_dev *dev = to_dev(counter->device);
 	const struct mlx5_ib_counters *cnts = get_counters(dev, counter->port);
-	u16 set_id[MLX5_IB_MAX_GVMIS] = { counter->id };
 	int ret;
 
-	ret = mlx5_ib_query_q_counters(dev, cnts, counter->stats, set_id);
+	ret = mlx5_ib_query_q_counters(dev, cnts, counter->stats,
+				       mcounter->set_id);
 	if (ret)
 		return ret;
 
@@ -628,44 +640,75 @@ static int mlx5_ib_counter_update_stats(struct rdma_counter *counter)
 	return do_per_qp_get_op_stat(counter);
 }
 
+static int mlx5r_counter_dealloc_set(struct mlx5_rdma_counter *mcounter,
+				     struct mlx5r_gvmi *gvmi)
+{
+	u32 in[MLX5_ST_SZ_DW(dealloc_q_counter_in)] = {};
+	u32 idx = mlx5r_gvmi_idx(gvmi);
+
+	MLX5_SET(dealloc_q_counter_in, in, opcode,
+		 MLX5_CMD_OP_DEALLOC_Q_COUNTER);
+	MLX5_SET(dealloc_q_counter_in, in, counter_set_id,
+		 mcounter->set_id[idx]);
+	mcounter->set_id[idx] = 0;
+	return mlx5_cmd_exec_in(gvmi->mdev, dealloc_q_counter, in);
+}
+
 static int mlx5_ib_counter_dealloc(struct rdma_counter *counter)
 {
 	struct mlx5_rdma_counter *mcounter = to_mcounter(counter);
 	struct mlx5_ib_dev *dev = to_dev(counter->device);
-	u32 in[MLX5_ST_SZ_DW(dealloc_q_counter_in)] = {};
+	struct mlx5r_gvmi *gvmi;
+	int ret, err = 0, i;
 
 	if (!counter->id)
 		return 0;
 
 	WARN_ON(!xa_empty(&mcounter->qpn_opfc_xa));
 	mlx5r_fs_destroy_fcs(dev, mcounter->fc);
-	MLX5_SET(dealloc_q_counter_in, in, opcode,
-		 MLX5_CMD_OP_DEALLOC_Q_COUNTER);
-	MLX5_SET(dealloc_q_counter_in, in, counter_set_id, counter->id);
-	return mlx5_cmd_exec_in(dev->mdev, dealloc_q_counter, in);
+	mlx5r_for_each_gvmi(dev, gvmi, i) {
+		if (!mcounter->set_id[i])
+			continue;
+
+		ret = mlx5r_counter_dealloc_set(mcounter, gvmi);
+		if (ret && !err)
+			err = ret;
+	}
+	ida_free(&dev->counter_ida, counter->id);
+	return err;
 }
 
 static int mlx5_ib_counter_bind_qp(struct rdma_counter *counter,
 				   struct ib_qp *qp, u32 port)
 {
 	struct mlx5_rdma_counter *mcounter = to_mcounter(counter);
-	struct mlx5_ib_dev *dev = to_dev(qp->device);
-	bool new = false;
+	struct mlx5r_gvmi *gvmi = ibqp_to_gvmi(qp);
+	bool new_id = false, new_set = false;
+	struct mlx5_ib_dev *dev = gvmi->dev;
+	u32 idx = mlx5r_gvmi_idx(gvmi);
 	int err;
 
 	if (!counter->id) {
+		err = ida_alloc_min(&dev->counter_ida, 1, GFP_KERNEL);
+		if (err < 0)
+			return err;
+		counter->id = err;
+		new_id = true;
+	}
+
+	if (!mcounter->set_id[idx]) {
 		u32 out[MLX5_ST_SZ_DW(alloc_q_counter_out)] = {};
 		u32 in[MLX5_ST_SZ_DW(alloc_q_counter_in)] = {};
 
 		MLX5_SET(alloc_q_counter_in, in, opcode,
 			 MLX5_CMD_OP_ALLOC_Q_COUNTER);
 		MLX5_SET(alloc_q_counter_in, in, uid, MLX5_SHARED_RESOURCE_UID);
-		err = mlx5_cmd_exec_inout(dev->mdev, alloc_q_counter, in, out);
+		err = mlx5_cmd_exec_inout(gvmi->mdev, alloc_q_counter, in, out);
 		if (err)
-			return err;
-		counter->id =
+			goto fail_alloc;
+		mcounter->set_id[idx] =
 			MLX5_GET(alloc_q_counter_out, out, counter_set_id);
-		new = true;
+		new_set = true;
 	}
 
 	err = mlx5_ib_qp_set_counter(qp, counter);
@@ -685,8 +728,11 @@ static int mlx5_ib_counter_bind_qp(struct rdma_counter *counter,
 fail_bind_op_fc:
 	mlx5_ib_qp_set_counter(qp, NULL);
 fail_set_counter:
-	if (new) {
-		mlx5_ib_counter_dealloc(counter);
+	if (new_set)
+		mlx5r_counter_dealloc_set(mcounter, gvmi);
+fail_alloc:
+	if (new_id) {
+		ida_free(&dev->counter_ida, counter->id);
 		counter->id = 0;
 	}
 
@@ -1294,6 +1340,7 @@ int mlx5_ib_counters_init(struct mlx5_ib_dev *dev)
 			ib_set_device_ops(&dev->ib_dev, &hw_switchdev_vport_op);
 	} else
 		ib_set_device_ops(&dev->ib_dev, &hw_stats_ops);
+	ida_init(&dev->counter_ida);
 	return mlx5_ib_alloc_counters(dev);
 }
 
@@ -1303,4 +1350,5 @@ void mlx5_ib_counters_cleanup(struct mlx5_ib_dev *dev)
 		return;
 
 	mlx5_ib_dealloc_counters(dev);
+	ida_destroy(&dev->counter_ida);
 }
