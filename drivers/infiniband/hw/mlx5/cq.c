@@ -1304,7 +1304,7 @@ int mlx5_ib_create_cq(struct ib_cq *ibcq, const struct ib_cq_init_attr *attr,
 	int err;
 	u64 max_cq_entries;
 
-	cq->gvmi = &dev->gvmi[0];
+	cq->gvmi = &dev->gvmi[dev->init_gvmi_idx];
 	max_cq_entries = MLX5_CAP_GEN_LOGSZ_U64(cq_to_mdev(cq), log_max_cq_sz);
 
 	if (attr->cqe > max_cq_entries)

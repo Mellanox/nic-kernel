@@ -1171,6 +1171,7 @@ struct mlx5_ib_dev {
 	struct work_struct		pending_events_work;
 	struct mlx5r_gvmi		gvmi[MLX5_IB_MAX_GVMIS];
 	u8				num_gvmis;
+	u8				init_gvmi_idx;
 	struct notifier_block           lag_events;
 	int				num_ports;
 	/* serialize update of capability mask
