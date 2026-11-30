@@ -285,14 +285,15 @@ static struct ib_dm *handle_alloc_dm_memic(struct ib_ucontext *ctx,
 					   struct ib_dm_alloc_attr *attr,
 					   struct uverbs_attr_bundle *attrs)
 {
-	struct mlx5_dm *dm_db = &to_dev(ctx->device)->dm;
+	struct mlx5_ib_dev *dev = to_dev(ctx->device);
+	struct mlx5_dm *dm_db = &dev->dm;
 	struct mlx5_ib_dm_memic *dm;
 	u64 start_offset;
 	u16 page_idx;
 	int err;
 	u64 address;
 
-	if (!dm_db || !MLX5_CAP_DEV_MEM(dm_db->mdev, memic))
+	if (!dev->memic_supported)
 		return ERR_PTR(-EOPNOTSUPP);
 
 	dm = kzalloc_obj(*dm);

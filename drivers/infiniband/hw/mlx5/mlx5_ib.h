@@ -950,6 +950,7 @@ enum mlx5_ib_stages {
 	MLX5_IB_STAGE_INIT,
 	MLX5_IB_STAGE_FS,
 	MLX5_IB_STAGE_CAPS,
+	MLX5_IB_STAGE_XRC_MEMIC_VAR,
 	MLX5_IB_STAGE_NON_DEFAULT_CB,
 	MLX5_IB_STAGE_ROCE,
 	MLX5_IB_STAGE_QP,
@@ -1183,6 +1184,9 @@ struct mlx5_ib_dev {
 	bool				ib_active;
 	u8				is_rep:1;
 	u8				lag_active:1;
+	u8				xrc_supported:1;
+	u8				memic_supported:1;
+	u8				var_supported:1;
 	u8				fill_delay;
 	/* sync used page count stats
 	 */
