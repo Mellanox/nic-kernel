@@ -261,12 +261,14 @@ int mlx5r_umr_init(struct mlx5_ib_dev *dev)
 	int i;
 
 	mlx5r_for_each_gvmi(dev, gvmi, i) {
+		dev->init_gvmi_idx = i;
 		pd = ib_alloc_pd(&dev->ib_dev, 0);
 		if (IS_ERR(pd))
 			break;
 		gvmi->umrc.pd = pd;
 		mutex_init(&gvmi->umrc.init_lock);
 	}
+	dev->init_gvmi_idx = 0;
 
 	if (IS_ERR(pd)) {
 		mlx5_ib_dbg(dev, "Couldn't create PD for sync UMR QP\n");

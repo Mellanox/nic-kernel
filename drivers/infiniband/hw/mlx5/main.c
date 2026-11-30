@@ -2867,7 +2867,7 @@ static int mlx5_ib_alloc_pd(struct ib_pd *ibpd, struct ib_udata *udata)
 		udata, struct mlx5_ib_ucontext, ibucontext);
 
 	uid = context ? context->devx_uid : 0;
-	pd->gvmi = context ? context->gvmi : &dev->gvmi[0];
+	pd->gvmi = context ? context->gvmi : &dev->gvmi[dev->init_gvmi_idx];
 	MLX5_SET(alloc_pd_in, in, opcode, MLX5_CMD_OP_ALLOC_PD);
 	MLX5_SET(alloc_pd_in, in, uid, uid);
 	err = mlx5_cmd_exec_inout(pd_to_mdev(pd), alloc_pd, in, out);
@@ -3725,6 +3725,28 @@ static int mlx5_ib_dev_res_init(struct mlx5_ib_dev *dev)
 err:
 	while (--i >= 0)
 		_mlx5_ib_dev_res_cleanup(&dev->gvmi[i]);
+	return ret;
+}
+
+static int mlx5r_sd_dev_res_init(struct mlx5_ib_dev *dev)
+{
+	struct mlx5r_gvmi *gvmi;
+	int ret, i;
+
+	ret = mlx5_ib_dev_res_init(dev);
+	if (ret)
+		return ret;
+
+	mlx5r_for_each_gvmi(dev, gvmi, i) {
+		dev->init_gvmi_idx = i;
+		ret = mlx5_ib_dev_res_srq_init(gvmi);
+		if (ret)
+			break;
+	}
+	dev->init_gvmi_idx = 0;
+
+	if (ret)
+		mlx5_ib_dev_res_cleanup(dev);
 	return ret;
 }
 
@@ -4679,6 +4701,17 @@ static const struct uapi_definition mlx5_ib_defs[] = {
 	{}
 };
 
+static unsigned int mlx5r_num_comp_vectors(struct mlx5_ib_dev *dev)
+{
+	unsigned int num = UINT_MAX;
+	struct mlx5r_gvmi *gvmi;
+	int i;
+
+	mlx5r_for_each_gvmi(dev, gvmi, i)
+		num = min(num, mlx5_comp_vectors_max(gvmi->mdev));
+	return num;
+}
+
 static void mlx5_ib_stage_init_cleanup(struct mlx5_ib_dev *dev)
 {
 	struct mlx5r_gvmi *gvmi;
@@ -4743,7 +4776,7 @@ static int mlx5_ib_stage_init_init(struct mlx5_ib_dev *dev)
 	if (mlx5_use_mad_ifc(dev))
 		get_ext_port_caps(dev);
 
-	dev->ib_dev.num_comp_vectors    = mlx5_comp_vectors_max(mdev);
+	dev->ib_dev.num_comp_vectors    = mlx5r_num_comp_vectors(dev);
 
 	mutex_init(&dev->cap_mask_mutex);
 	mutex_init(&dev->data_direct_lock);
@@ -5243,6 +5276,43 @@ static void mlx5_ib_stage_ib_reg_cleanup(struct mlx5_ib_dev *dev)
 	ib_unregister_device(&dev->ib_dev);
 }
 
+static int mlx5_ib_stage_sd_umr_init(struct mlx5_ib_dev *dev)
+{
+	struct mlx5r_gvmi *gvmi;
+	int ret, i;
+
+	ret = mlx5r_umr_init(dev);
+	if (ret) {
+		mlx5r_umr_cleanup(dev);
+		return ret;
+	}
+
+	mlx5r_for_each_gvmi(dev, gvmi, i) {
+		dev->init_gvmi_idx = i;
+		ret = mlx5r_umr_resource_init(gvmi);
+		if (ret)
+			break;
+	}
+	dev->init_gvmi_idx = 0;
+
+	if (ret) {
+		mlx5r_umr_resource_cleanup(dev);
+		mlx5r_umr_cleanup(dev);
+	}
+	return ret;
+}
+
+static int mlx5_ib_stage_sd_frmr_pools_init(struct mlx5_ib_dev *dev)
+{
+	int ret;
+
+	ret = mlx5r_frmr_pools_init(&dev->ib_dev);
+	if (ret)
+		mlx5_ib_warn(dev, "frmr pools init failed %d\n", ret);
+
+	return ret;
+}
+
 static int mlx5_ib_stage_post_ib_reg_umr_init(struct mlx5_ib_dev *dev)
 {
 	int ret;
@@ -5504,6 +5574,78 @@ static const struct mlx5_ib_profile pf_profile = {
 		     mlx5_ib_stage_macsec_notifier_cleanup),
 	STAGE_CREATE(MLX5_IB_STAGE_POST_IB_REG_UMR,
 		     mlx5_ib_stage_post_ib_reg_umr_init,
+		     NULL),
+	STAGE_CREATE(MLX5_IB_STAGE_DELAY_DROP,
+		     mlx5_ib_stage_delay_drop_init,
+		     mlx5_ib_stage_delay_drop_cleanup),
+	STAGE_CREATE(MLX5_IB_STAGE_RESTRACK,
+		     mlx5_ib_restrack_init,
+		     NULL),
+	STAGE_CREATE(MLX5_IB_STAGE_EVENT_FLUSH,
+		     NULL,
+		     mlx5_ib_stage_event_flush_cleanup),
+	STAGE_CREATE(MLX5_IB_STAGE_ACTIVE,
+		     mlx5_ib_stage_active_init,
+		     mlx5_ib_stage_active_cleanup),
+};
+
+static const struct mlx5_ib_profile sd_profile = {
+	STAGE_CREATE(MLX5_IB_STAGE_INIT,
+		     mlx5_ib_stage_init_init,
+		     mlx5_ib_stage_init_cleanup),
+	STAGE_CREATE(MLX5_IB_STAGE_FS,
+		     mlx5_ib_fs_init,
+		     mlx5_ib_fs_cleanup),
+	STAGE_CREATE(MLX5_IB_STAGE_CAPS,
+		     mlx5_ib_stage_caps_init,
+		     mlx5_ib_stage_caps_cleanup),
+	STAGE_CREATE(MLX5_IB_STAGE_NON_DEFAULT_CB,
+		     mlx5_ib_stage_non_default_cb,
+		     NULL),
+	STAGE_CREATE(MLX5_IB_STAGE_ROCE,
+		     mlx5_ib_roce_init,
+		     mlx5_ib_roce_cleanup),
+	STAGE_CREATE(MLX5_IB_STAGE_QP,
+		     mlx5_init_qp_table,
+		     mlx5_cleanup_qp_table),
+	STAGE_CREATE(MLX5_IB_STAGE_SRQ,
+		     mlx5_init_srq_table,
+		     mlx5_cleanup_srq_table),
+	STAGE_CREATE(MLX5_IB_STAGE_DEVICE_RESOURCES,
+		     mlx5r_sd_dev_res_init,
+		     mlx5_ib_dev_res_cleanup),
+	STAGE_CREATE(MLX5_IB_STAGE_ODP,
+		     mlx5_ib_odp_init_one,
+		     mlx5_ib_odp_cleanup_one),
+	STAGE_CREATE(MLX5_IB_STAGE_COUNTERS,
+		     mlx5_ib_counters_init,
+		     mlx5_ib_counters_cleanup),
+	STAGE_CREATE(MLX5_IB_STAGE_CONG_DEBUGFS,
+		     mlx5_ib_stage_cong_debugfs_init,
+		     mlx5_ib_stage_cong_debugfs_cleanup),
+	STAGE_CREATE(MLX5_IB_STAGE_BFREG,
+		     mlx5_ib_stage_bfrag_init,
+		     mlx5_ib_stage_bfrag_cleanup),
+	STAGE_CREATE(MLX5_IB_STAGE_PRE_IB_REG_UMR,
+		     mlx5_ib_stage_sd_umr_init,
+		     mlx5_ib_stage_pre_ib_reg_umr_cleanup),
+	STAGE_CREATE(MLX5_IB_STAGE_WHITELIST_UID,
+		     mlx5_ib_devx_init,
+		     mlx5_ib_devx_cleanup),
+	STAGE_CREATE(MLX5_IB_STAGE_SYS_ERROR_NOTIFIER,
+		     mlx5_ib_stage_sys_error_notifier_init,
+		     mlx5_ib_stage_sys_error_notifier_cleanup),
+	STAGE_CREATE(MLX5_IB_STAGE_DEVICE_NOTIFIER,
+		     mlx5_ib_stage_dev_notifier_init,
+		     mlx5_ib_stage_dev_notifier_cleanup),
+	STAGE_CREATE(MLX5_IB_STAGE_IB_REG,
+		     mlx5_ib_stage_ib_reg_init,
+		     mlx5_ib_stage_ib_reg_cleanup),
+	STAGE_CREATE(MLX5_IB_STAGE_MACSEC_NOTIFIER,
+		     mlx5_ib_stage_macsec_notifier_init,
+		     mlx5_ib_stage_macsec_notifier_cleanup),
+	STAGE_CREATE(MLX5_IB_STAGE_POST_IB_REG_UMR,
+		     mlx5_ib_stage_sd_frmr_pools_init,
 		     NULL),
 	STAGE_CREATE(MLX5_IB_STAGE_DELAY_DROP,
 		     mlx5_ib_stage_delay_drop_init,
@@ -5782,6 +5924,8 @@ static int mlx5r_probe(struct auxiliary_device *adev,
 
 	if (ll == IB_LINK_LAYER_ETHERNET && !mlx5_get_roce_state(mdev))
 		profile = &raw_eth_profile;
+	else if (mlx5r_sd_active(dev))
+		profile = &sd_profile;
 	else
 		profile = &pf_profile;
 
