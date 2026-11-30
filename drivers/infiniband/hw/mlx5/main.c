@@ -1012,7 +1012,7 @@ static int mlx5_ib_query_device(struct ib_device *ibdev,
 		props->device_cap_flags |= IB_DEVICE_BAD_QKEY_CNTR;
 	if (MLX5_CAP_GEN(mdev, apm))
 		props->device_cap_flags |= IB_DEVICE_AUTO_PATH_MIG;
-	if (MLX5_CAP_GEN(mdev, xrc))
+	if (dev->xrc_supported)
 		props->device_cap_flags |= IB_DEVICE_XRC;
 	if (MLX5_CAP_GEN(mdev, imaicl)) {
 		props->device_cap_flags |= IB_DEVICE_MEM_WINDOW |
@@ -1101,10 +1101,8 @@ static int mlx5_ib_query_device(struct ib_device *ibdev,
 		props->raw_packet_caps |= IB_RAW_PACKET_CAP_SCATTER_FCS;
 	}
 
-	if (MLX5_CAP_DEV_MEM(mdev, memic)) {
-		props->max_dm_size =
-			MLX5_CAP_DEV_MEM(mdev, max_memic_size);
-	}
+	if (dev->memic_supported)
+		props->max_dm_size = MLX5_CAP_DEV_MEM(mdev, max_memic_size);
 
 	if (mlx5_get_flow_namespace(dev->mdev, MLX5_FLOW_NAMESPACE_BYPASS))
 		props->device_cap_flags |= IB_DEVICE_MANAGED_FLOW_STEERING;
@@ -4521,11 +4519,7 @@ DECLARE_UVERBS_NAMED_OBJECT(MLX5_IB_OBJECT_VAR,
 
 static bool var_is_supported(struct ib_device *device)
 {
-	struct mlx5_ib_dev *dev = to_dev(device);
-
-	return (MLX5_CAP_GEN_64(dev->mdev, general_obj_types) &
-			MLX5_GENERAL_OBJ_TYPES_CAP_VIRTIO_NET_Q) ||
-		MLX5_CAP_GEN(dev->mdev, tlp_device_emulation_manager);
+	return to_dev(device)->var_supported;
 }
 
 static struct mlx5_user_mmap_entry *
@@ -4988,8 +4982,6 @@ static void mlx5_ib_stage_caps_cleanup(struct mlx5_ib_dev *dev)
 	if (MLX5_CAP_GEN_2_64(dev->mdev, general_obj_types_127_64) &
 	    MLX5_HCA_CAP_2_GENERAL_OBJECT_TYPES_RDMA_CTRL)
 		mlx5_ib_cleanup_ucaps(dev);
-
-	mlx5_ib_cleanup_var_table(dev);
 }
 
 static int mlx5_ib_stage_caps_init(struct mlx5_ib_dev *dev)
@@ -5010,9 +5002,6 @@ static int mlx5_ib_stage_caps_init(struct mlx5_ib_dev *dev)
 	if (MLX5_CAP_GEN(mdev, imaicl))
 		ib_set_device_ops(&dev->ib_dev, &mlx5_ib_dev_mw_ops);
 
-	if (MLX5_CAP_GEN(mdev, xrc))
-		ib_set_device_ops(&dev->ib_dev, &mlx5_ib_dev_xrc_ops);
-
 	if (MLX5_CAP_DEV_MEM(mdev, memic) ||
 	    MLX5_CAP_GEN_64(dev->mdev, general_obj_types) &
 	    MLX5_GENERAL_OBJ_TYPES_CAP_SW_ICM)
@@ -5030,36 +5019,54 @@ static int mlx5_ib_stage_caps_init(struct mlx5_ib_dev *dev)
 	if (err)
 		return err;
 
-	if (MLX5_CAP_GEN_64(dev->mdev, general_obj_types) &
-			MLX5_GENERAL_OBJ_TYPES_CAP_VIRTIO_NET_Q) {
-		err = mlx5_ib_init_var_region(dev);
-		if (err)
-			return err;
-	}
-
 	if (MLX5_CAP_GEN_2_64(dev->mdev, general_obj_types_127_64) &
 	    MLX5_HCA_CAP_2_GENERAL_OBJECT_TYPES_RDMA_CTRL) {
 		err = mlx5_ib_init_ucaps(dev);
 		if (err)
-			goto err_ucaps;
-	}
-
-	if (MLX5_CAP_GEN(dev->mdev, tlp_device_emulation_manager)) {
-		err = mlx5_ib_init_tlp_var_region(dev);
-		if (err)
-			goto err_tlp_var;
+			return err;
 	}
 
 	dev->ib_dev.use_cq_dim = true;
 	dev->ib_dev.adversarial_mode = mlx5_is_adversarial(dev->mdev);
 
 	return 0;
+}
 
-err_tlp_var:
-	mlx5_ib_cleanup_ucaps(dev);
-err_ucaps:
-	bitmap_free(dev->var_table.var_region.bitmap);
-	return err;
+static void mlx5_ib_stage_xrc_memic_var_cleanup(struct mlx5_ib_dev *dev)
+{
+	mlx5_ib_cleanup_var_table(dev);
+}
+
+static int mlx5_ib_stage_xrc_memic_var_init(struct mlx5_ib_dev *dev)
+{
+	struct mlx5_core_dev *mdev = dev->mdev;
+	int err;
+
+	if (MLX5_CAP_GEN(mdev, xrc)) {
+		ib_set_device_ops(&dev->ib_dev, &mlx5_ib_dev_xrc_ops);
+		dev->xrc_supported = 1;
+	}
+
+	dev->memic_supported = !!MLX5_CAP_DEV_MEM(mdev, memic);
+
+	if (MLX5_CAP_GEN_64(mdev, general_obj_types) &
+	    MLX5_GENERAL_OBJ_TYPES_CAP_VIRTIO_NET_Q) {
+		err = mlx5_ib_init_var_region(dev);
+		if (err)
+			return err;
+		dev->var_supported = 1;
+	}
+
+	if (MLX5_CAP_GEN(mdev, tlp_device_emulation_manager)) {
+		err = mlx5_ib_init_tlp_var_region(dev);
+		if (err) {
+			mlx5_ib_cleanup_var_table(dev);
+			return err;
+		}
+		dev->var_supported = 1;
+	}
+
+	return 0;
 }
 
 static const struct ib_device_ops mlx5_ib_dev_port_ops = {
@@ -5447,6 +5454,9 @@ static const struct mlx5_ib_profile pf_profile = {
 	STAGE_CREATE(MLX5_IB_STAGE_CAPS,
 		     mlx5_ib_stage_caps_init,
 		     mlx5_ib_stage_caps_cleanup),
+	STAGE_CREATE(MLX5_IB_STAGE_XRC_MEMIC_VAR,
+		     mlx5_ib_stage_xrc_memic_var_init,
+		     mlx5_ib_stage_xrc_memic_var_cleanup),
 	STAGE_CREATE(MLX5_IB_STAGE_NON_DEFAULT_CB,
 		     mlx5_ib_stage_non_default_cb,
 		     NULL),
@@ -5519,6 +5529,9 @@ const struct mlx5_ib_profile raw_eth_profile = {
 	STAGE_CREATE(MLX5_IB_STAGE_CAPS,
 		     mlx5_ib_stage_caps_init,
 		     mlx5_ib_stage_caps_cleanup),
+	STAGE_CREATE(MLX5_IB_STAGE_XRC_MEMIC_VAR,
+		     mlx5_ib_stage_xrc_memic_var_init,
+		     mlx5_ib_stage_xrc_memic_var_cleanup),
 	STAGE_CREATE(MLX5_IB_STAGE_NON_DEFAULT_CB,
 		     mlx5_ib_stage_raw_eth_non_default_cb,
 		     NULL),
@@ -5585,6 +5598,9 @@ static const struct mlx5_ib_profile plane_profile = {
 	STAGE_CREATE(MLX5_IB_STAGE_CAPS,
 		     mlx5_ib_stage_caps_init,
 		     mlx5_ib_stage_caps_cleanup),
+	STAGE_CREATE(MLX5_IB_STAGE_XRC_MEMIC_VAR,
+		     mlx5_ib_stage_xrc_memic_var_init,
+		     mlx5_ib_stage_xrc_memic_var_cleanup),
 	STAGE_CREATE(MLX5_IB_STAGE_NON_DEFAULT_CB,
 		     mlx5_ib_stage_non_default_cb,
 		     NULL),
