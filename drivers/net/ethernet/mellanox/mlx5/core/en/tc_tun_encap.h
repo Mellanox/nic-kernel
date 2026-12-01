@@ -38,6 +38,9 @@ int mlx5e_tc_tun_encap_dests_set(struct mlx5e_priv *priv,
 void mlx5e_tc_tun_encap_dests_unset(struct mlx5e_priv *priv,
 				    struct mlx5e_tc_flow *flow,
 				    struct mlx5_flow_attr *attr);
+void mlx5e_tc_tun_encap_dests_detach(struct mlx5e_priv *priv,
+				     struct mlx5e_tc_flow *flow,
+				     struct mlx5_flow_attr *attr);
 
 struct ip_tunnel_info *mlx5e_dup_tun_info(const struct ip_tunnel_info *tun_info);
 

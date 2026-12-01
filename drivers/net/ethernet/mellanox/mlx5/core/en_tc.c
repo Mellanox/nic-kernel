@@ -1912,6 +1912,111 @@ err_out:
 	return err;
 }
 
+/* Fields of the flow attr that mlx5e_tc_add_fdb_flow() may change. They are
+ * restored when it fails, so that a flow kept for re-offload starts the next
+ * attempt from its parsed state.
+ */
+struct mlx5e_tc_fdb_flow_state {
+	struct mlx5e_tc_int_port *dest_int_port;
+	int num_mod_hdr_acts;
+	int split_count;
+	int out_count;
+	u32 dest_chain;
+	u32 action;
+	bool slow;
+};
+
+static void mlx5e_tc_fdb_flow_save(struct mlx5e_tc_flow *flow,
+				   struct mlx5e_tc_fdb_flow_state *state)
+{
+	struct mlx5_esw_flow_attr *esw_attr = flow->attr->esw_attr;
+	struct mlx5_flow_attr *attr = flow->attr;
+
+	state->dest_int_port = esw_attr->dest_int_port;
+	state->num_mod_hdr_acts = attr->parse_attr->mod_hdr_acts.num_actions;
+	state->split_count = esw_attr->split_count;
+	state->out_count = esw_attr->out_count;
+	state->dest_chain = attr->dest_chain;
+	state->action = attr->action;
+	state->slow = flow_flag_test(flow, SLOW);
+}
+
+static void mlx5e_tc_fdb_flow_detach_mod_hdr(struct mlx5e_priv *priv,
+					     struct mlx5e_tc_flow *flow,
+					     struct mlx5_flow_attr *attr)
+{
+	if (!attr)
+		return;
+
+	mlx5e_tc_detach_mod_hdr(priv, flow, attr);
+	attr->modify_hdr = NULL;
+}
+
+/* Release what mlx5e_tc_add_fdb_flow() attached to the flow and restore the
+ * fields it changed. Each step skips what was not attached.
+ */
+static void mlx5e_tc_fdb_flow_unwind(struct mlx5e_priv *priv,
+				     struct mlx5e_tc_flow *flow,
+				     struct mlx5e_tc_fdb_flow_state *state)
+{
+	struct mlx5e_tc_int_port_priv *int_port_priv;
+	struct mlx5e_tc_mod_hdr_acts *mod_hdr_acts;
+	struct mlx5_flow_attr *attr = flow->attr;
+	struct mlx5_esw_flow_attr *esw_attr;
+
+	int_port_priv = mlx5e_get_int_port_priv(priv);
+	mod_hdr_acts = &attr->parse_attr->mod_hdr_acts;
+	esw_attr = attr->esw_attr;
+
+	mlx5_fc_destroy(get_flow_counter_dev(flow), attr->counter);
+	attr->counter = NULL;
+
+	mlx5e_tc_fdb_flow_detach_mod_hdr(priv, flow, attr);
+	mlx5e_tc_fdb_flow_detach_mod_hdr(priv, flow, attr->branch_true);
+	mlx5e_tc_fdb_flow_detach_mod_hdr(priv, flow, attr->branch_false);
+
+	if (flow->extra_split_attr) {
+		mlx5_free_flow_attr_actions(flow, flow->extra_split_attr);
+		kvfree(flow->extra_split_attr->parse_attr);
+		kfree(flow->extra_split_attr);
+		flow->extra_split_attr = NULL;
+		attr->extra_split_ft = NULL;
+	}
+
+	mlx5e_tc_tun_encap_dests_detach(priv, flow, attr);
+	if (esw_attr->dest_int_port != state->dest_int_port) {
+		mlx5e_tc_int_port_put(int_port_priv, esw_attr->dest_int_port);
+		esw_attr->dest_int_port = state->dest_int_port;
+	}
+
+	if (esw_attr->int_port) {
+		mlx5e_tc_int_port_put(int_port_priv, esw_attr->int_port);
+		esw_attr->int_port = NULL;
+	}
+
+	mlx5e_detach_decap(priv, flow);
+	esw_attr->decap_pkt_reformat = NULL;
+
+	mlx5e_detach_decap_route(priv, flow);
+	if (esw_attr->rx_tun_attr)
+		esw_attr->rx_tun_attr->decap_vport = 0;
+
+	/* Drop the mod header actions that this attempt added. With no
+	 * parsed actions, free them: teardown does that only for a MOD_HDR
+	 * action, which the restored action may lack.
+	 */
+	if (state->num_mod_hdr_acts)
+		mod_hdr_acts->num_actions = state->num_mod_hdr_acts;
+	else
+		mlx5e_mod_hdr_dealloc(mod_hdr_acts);
+	esw_attr->split_count = state->split_count;
+	esw_attr->out_count = state->out_count;
+	attr->dest_chain = state->dest_chain;
+	attr->action = state->action;
+	if (!state->slow)
+		flow_flag_clear(flow, SLOW);
+}
+
 static int
 mlx5e_tc_add_fdb_flow(struct mlx5e_priv *priv,
 		      struct mlx5e_tc_flow *flow,
@@ -1920,12 +2025,14 @@ mlx5e_tc_add_fdb_flow(struct mlx5e_priv *priv,
 	struct mlx5_eswitch *esw = priv->mdev->priv.eswitch;
 	struct mlx5e_tc_flow_parse_attr *parse_attr;
 	struct mlx5_flow_attr *attr = flow->attr;
+	struct mlx5e_tc_fdb_flow_state state;
 	struct mlx5_esw_flow_attr *esw_attr;
 	u32 max_prio, max_chain;
 	int err = 0;
 
 	parse_attr = attr->parse_attr;
 	esw_attr = attr->esw_attr;
+	mlx5e_tc_fdb_flow_save(flow, &state);
 
 	/* We check chain range only for tc flows.
 	 * For ft flows, we checked attr->chain was originally 0 and set it to
@@ -2030,14 +2137,24 @@ mlx5e_tc_add_fdb_flow(struct mlx5e_priv *priv,
 
 	if (IS_ERR(flow->rule[0])) {
 		err = PTR_ERR(flow->rule[0]);
-		goto err_out;
+		goto err_act_stats;
 	}
 	flow_flag_set(flow, OFFLOADED);
+	/* Clear the mark of an earlier failed attempt */
+	flow_flag_clear(flow, FAILED);
 
 	return 0;
 
+err_act_stats:
+	mlx5e_tc_act_stats_del_flow(get_act_stats_handle(priv), flow);
 err_out:
 	flow_flag_set(flow, FAILED);
+	/* The FIB and neigh update handlers wait for init_done with
+	 * encap_tbl_lock held, and the unwind takes that lock. Let them go
+	 * first: they skip a flow that failed.
+	 */
+	complete_all(&flow->init_done);
+	mlx5e_tc_fdb_flow_unwind(priv, flow, &state);
 	return err;
 }
 

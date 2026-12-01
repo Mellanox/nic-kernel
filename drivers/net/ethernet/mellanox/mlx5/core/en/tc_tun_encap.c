@@ -1104,6 +1104,28 @@ void mlx5e_tc_tun_encap_dests_unset(struct mlx5e_priv *priv,
 	}
 }
 
+/* Detach the encap destinations but keep their tunnel info, so that they can
+ * be attached again.
+ */
+void mlx5e_tc_tun_encap_dests_detach(struct mlx5e_priv *priv,
+				     struct mlx5e_tc_flow *flow,
+				     struct mlx5_flow_attr *attr)
+{
+	struct mlx5_esw_flow_attr *esw_attr = attr->esw_attr;
+	int out_index;
+
+	for (out_index = 0; out_index < MLX5_MAX_FLOW_FWD_VPORTS; out_index++) {
+		if (!(esw_attr->dests[out_index].flags & MLX5_ESW_DEST_ENCAP))
+			continue;
+
+		mlx5e_detach_encap(priv, flow, attr, out_index);
+		esw_attr->dests[out_index].flags &=
+			~(MLX5_ESW_DEST_ENCAP_VALID |
+			  MLX5_ESW_DEST_CHAIN_WITH_SRC_PORT_CHANGE);
+		esw_attr->dests[out_index].pkt_reformat = NULL;
+	}
+}
+
 static int cmp_route_info(struct mlx5e_route_key *a,
 			  struct mlx5e_route_key *b)
 {
