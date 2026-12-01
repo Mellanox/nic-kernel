@@ -172,10 +172,11 @@ mlx5e_tc_act_stats_fill_stats(struct mlx5e_tc_act_stats_handle *handle,
 	u64 pkts, bytes, lastused;
 	int err = 0;
 
-	rcu_read_lock();
-	item = rhashtable_lookup(ht, &fl_act->cookie, act_counters_ht_params);
+	spin_lock(&handle->ht_lock);
+	item = rhashtable_lookup_fast(ht, &fl_act->cookie,
+				      act_counters_ht_params);
 	if (!item) {
-		rcu_read_unlock();
+		spin_unlock(&handle->ht_lock);
 		err = -ENOENT;
 		goto err_out;
 	}
@@ -190,7 +191,7 @@ mlx5e_tc_act_stats_fill_stats(struct mlx5e_tc_act_stats_handle *handle,
 
 	item->lastpackets = pkts;
 	item->lastbytes = bytes;
-	rcu_read_unlock();
+	spin_unlock(&handle->ht_lock);
 
 	return 0;
 
