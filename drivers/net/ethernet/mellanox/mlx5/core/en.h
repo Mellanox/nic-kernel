@@ -803,8 +803,8 @@ struct mlx5e_channel {
 	int                        sd_ix;
 	int                        cpu;
 	struct mlx5_sq_bfreg      *bfreg;
-	/* Sync between icosq recovery, NAPI trigger and XSK enable/disable. */
-	struct mutex               icosq_recovery_lock;
+	/* Serializes ICOSQ recovery, NAPI trigger and XSK enable/disable. */
+	struct mutex               icosq_ctrl_lock;
 
 	/* coalescing configuration */
 	struct dim_cq_moder        rx_cq_moder;
