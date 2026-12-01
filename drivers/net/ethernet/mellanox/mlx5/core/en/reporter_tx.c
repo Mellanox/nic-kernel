@@ -122,10 +122,13 @@ static int mlx5e_tx_reporter_err_cqe_recover(void *ctx)
 	clear_bit(MLX5E_SQ_STATE_RECOVERING, &sq->state);
 	mlx5e_activate_txqsq(sq);
 
-	if (sq->channel)
+	if (sq->channel) {
+		mutex_lock(&sq->channel->icosq_recovery_lock);
 		mlx5e_trigger_napi_icosq(sq->channel);
-	else
+		mutex_unlock(&sq->channel->icosq_recovery_lock);
+	} else {
 		mlx5e_trigger_napi_sched(sq->cq.napi);
+	}
 
 	netdev_unlock(dev);
 	return 0;
