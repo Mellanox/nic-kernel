@@ -96,19 +96,6 @@ static int mlx5_mpesw_teardown_sd_fdb(struct mlx5_lag *ldev)
 	return 0;
 }
 
-static bool mlx5_lag_has_sd_group(struct mlx5_lag *ldev)
-{
-	struct lag_func *pf;
-	int i;
-
-	mlx5_ldev_for_each(i, 0, ldev) {
-		pf = mlx5_lag_pf(ldev, i);
-		if (pf->group_id)
-			return true;
-	}
-	return false;
-}
-
 static int mlx5_lag_enable_mpesw(struct mlx5_lag *ldev)
 {
 	int idx = mlx5_lag_get_dev_index_by_seq(ldev, MLX5_LAG_P1);
