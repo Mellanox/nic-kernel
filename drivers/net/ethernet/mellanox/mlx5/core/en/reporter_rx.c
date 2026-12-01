@@ -162,10 +162,13 @@ static int mlx5e_rx_reporter_err_rq_cqe_recover(void *ctx)
 
 	mlx5e_activate_rq(rq);
 	rq->stats->recover++;
-	if (rq->channel)
+	if (rq->channel) {
+		mutex_lock(&rq->channel->icosq_recovery_lock);
 		mlx5e_trigger_napi_icosq(rq->channel);
-	else
+		mutex_unlock(&rq->channel->icosq_recovery_lock);
+	} else {
 		mlx5e_trigger_napi_sched(rq->cq.napi);
+	}
 	return 0;
 }
 
