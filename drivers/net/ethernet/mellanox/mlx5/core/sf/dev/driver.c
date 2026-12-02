@@ -43,8 +43,11 @@ static int mlx5_sf_dev_probe(struct auxiliary_device *adev, const struct auxilia
 	sf_dev->mdev = mdev;
 
 	/* Only local SFs do light probe */
-	if (MLX5_ESWITCH_MANAGER(sf_dev->parent_mdev))
+	if (MLX5_ESWITCH_MANAGER(sf_dev->parent_mdev)) {
+		devl_lock(devlink);
 		mlx5_dev_set_lightweight(mdev);
+		devl_unlock(devlink);
+	}
 
 	err = mlx5_mdev_init(mdev, MLX5_SF_PROF);
 	if (err) {
