@@ -5368,10 +5368,10 @@ int mlx5_ib_alloc_xrcd(struct ib_xrcd *ibxrcd, struct ib_udata *udata)
 	struct mlx5_ib_dev *dev = to_dev(ibxrcd->device);
 	struct mlx5_ib_xrcd *xrcd = to_mxrcd(ibxrcd);
 
-	if (!MLX5_CAP_GEN(dev->mdev, xrc))
+	if (!MLX5_CAP_GEN(mlx5r_primary_mdev(dev), xrc))
 		return -EOPNOTSUPP;
 
-	return mlx5_cmd_xrcd_alloc(dev->mdev, &xrcd->xrcdn, 0);
+	return mlx5_cmd_xrcd_alloc(mlx5r_primary_mdev(dev), &xrcd->xrcdn, 0);
 }
 
 int mlx5_ib_dealloc_xrcd(struct ib_xrcd *xrcd, struct ib_udata *udata)
@@ -5379,7 +5379,7 @@ int mlx5_ib_dealloc_xrcd(struct ib_xrcd *xrcd, struct ib_udata *udata)
 	struct mlx5_ib_dev *dev = to_dev(xrcd->device);
 	u32 xrcdn = to_mxrcd(xrcd)->xrcdn;
 
-	return mlx5_cmd_xrcd_dealloc(dev->mdev, xrcdn, 0);
+	return mlx5_cmd_xrcd_dealloc(mlx5r_primary_mdev(dev), xrcdn, 0);
 }
 
 static void mlx5_ib_wq_event(struct mlx5_core_qp *core_qp, int type)

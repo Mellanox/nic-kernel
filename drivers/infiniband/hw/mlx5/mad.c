@@ -231,14 +231,14 @@ static int process_pma_cmd(struct mlx5_ib_dev *dev, u32 port_num,
 		 * PF device.
 		 */
 		native_port = false;
-		mdev = dev->mdev;
+		mdev = mlx5r_primary_mdev(dev);
 		mdev_port_num = 1;
 	}
-	if (MLX5_CAP_GEN(dev->mdev, num_ports) == 1 &&
+	if (MLX5_CAP_GEN(mlx5r_primary_mdev(dev), num_ports) == 1 &&
 	    !mlx5_core_mp_enabled(mdev) &&
 	    dev->ib_dev.type != RDMA_DEVICE_TYPE_SMI) {
 		/* set local port to one for Function-Per-Port HCA. */
-		mdev = dev->mdev;
+		mdev = mlx5r_primary_mdev(dev);
 		mdev_port_num = 1;
 	}
 
@@ -343,7 +343,7 @@ int mlx5_ib_process_mad(struct ib_device *ibdev, int mad_flags, u32 port_num,
 			return IB_MAD_RESULT_SUCCESS;
 	} break;
 	case IB_MGMT_CLASS_PERF_MGMT:
-		if (MLX5_CAP_GEN(dev->mdev, vport_counters) &&
+		if (MLX5_CAP_GEN(mlx5r_primary_mdev(dev), vport_counters) &&
 		    method == IB_MGMT_METHOD_GET)
 			return process_pma_cmd(dev, port_num, in, out);
 		fallthrough;
@@ -613,7 +613,7 @@ int mlx5_query_mad_ifc_port(struct ib_device *ibdev, u32 port,
 			    struct ib_port_attr *props)
 {
 	struct mlx5_ib_dev *dev = to_dev(ibdev);
-	struct mlx5_core_dev *mdev = dev->mdev;
+	struct mlx5_core_dev *mdev = mlx5r_primary_mdev(dev);
 	struct ib_smp *in_mad;
 	struct ib_smp *out_mad;
 	int ext_active_speed;

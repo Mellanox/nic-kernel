@@ -51,7 +51,7 @@ int mlx5_ib_get_vf_config(struct ib_device *device, int vf, u32 port,
 			  struct ifla_vf_info *info)
 {
 	struct mlx5_ib_dev *dev = to_dev(device);
-	struct mlx5_core_dev *mdev = dev->mdev;
+	struct mlx5_core_dev *mdev = mlx5r_primary_mdev(dev);
 	struct mlx5_hca_vport_context *rep;
 	int err;
 
@@ -93,7 +93,7 @@ int mlx5_ib_set_vf_link_state(struct ib_device *device, int vf,
 			      u32 port, int state)
 {
 	struct mlx5_ib_dev *dev = to_dev(device);
-	struct mlx5_core_dev *mdev = dev->mdev;
+	struct mlx5_core_dev *mdev = mlx5r_primary_mdev(dev);
 	struct mlx5_hca_vport_context *in;
 	struct mlx5_vf_context *vfs_ctx = mdev->priv.sriov.vfs_ctx;
 	int err;
@@ -127,7 +127,7 @@ int mlx5_ib_get_vf_stats(struct ib_device *device, int vf,
 	int err;
 
 	dev = to_dev(device);
-	mdev = dev->mdev;
+	mdev = mlx5r_primary_mdev(dev);
 
 	out = kzalloc(out_sz, GFP_KERNEL);
 	if (!out)
@@ -152,7 +152,7 @@ static int set_vf_node_guid(struct ib_device *device, int vf, u32 port,
 			    u64 guid)
 {
 	struct mlx5_ib_dev *dev = to_dev(device);
-	struct mlx5_core_dev *mdev = dev->mdev;
+	struct mlx5_core_dev *mdev = mlx5r_primary_mdev(dev);
 	struct mlx5_hca_vport_context *in;
 	struct mlx5_vf_context *vfs_ctx = mdev->priv.sriov.vfs_ctx;
 	int err;
@@ -176,7 +176,7 @@ static int set_vf_port_guid(struct ib_device *device, int vf, u32 port,
 			    u64 guid)
 {
 	struct mlx5_ib_dev *dev = to_dev(device);
-	struct mlx5_core_dev *mdev = dev->mdev;
+	struct mlx5_core_dev *mdev = mlx5r_primary_mdev(dev);
 	struct mlx5_hca_vport_context *in;
 	struct mlx5_vf_context *vfs_ctx = mdev->priv.sriov.vfs_ctx;
 	int err;
@@ -212,7 +212,7 @@ int mlx5_ib_get_vf_guid(struct ib_device *device, int vf, u32 port,
 			struct ifla_vf_guid *port_guid)
 {
 	struct mlx5_ib_dev *dev = to_dev(device);
-	struct mlx5_core_dev *mdev = dev->mdev;
+	struct mlx5_core_dev *mdev = mlx5r_primary_mdev(dev);
 	struct mlx5_vf_context *vfs_ctx = mdev->priv.sriov.vfs_ctx;
 
 	node_guid->guid =
