@@ -15,10 +15,11 @@
 static bool pp_is_supported(struct ib_device *device)
 {
 	struct mlx5_ib_dev *dev = to_dev(device);
+	struct mlx5_core_dev *mdev = mlx5r_primary_mdev(dev);
 
-	return (MLX5_CAP_GEN(dev->mdev, qos) &&
-		MLX5_CAP_QOS(dev->mdev, packet_pacing) &&
-		MLX5_CAP_QOS(dev->mdev, packet_pacing_uid));
+	return (MLX5_CAP_GEN(mdev, qos) &&
+		MLX5_CAP_QOS(mdev, packet_pacing) &&
+		MLX5_CAP_QOS(mdev, packet_pacing_uid));
 }
 
 static int UVERBS_HANDLER(MLX5_IB_METHOD_PP_OBJ_ALLOC)(
