@@ -234,18 +234,18 @@ static int mlx5_ib_create_counters(struct ib_counters *counters,
 
 static bool vport_qcounters_supported(struct mlx5_ib_dev *dev)
 {
-	return MLX5_CAP_GEN(dev->mdev, q_counter_other_vport) &&
-	       MLX5_CAP_GEN(dev->mdev, q_counter_aggregation);
+	return MLX5_CAP_GEN(mlx5r_primary_mdev(dev), q_counter_other_vport) &&
+	       MLX5_CAP_GEN(mlx5r_primary_mdev(dev), q_counter_aggregation);
 }
 
 static const struct mlx5_ib_counters *get_counters(struct mlx5_ib_dev *dev,
 						   u32 port_num)
 {
-	if ((is_mdev_switchdev_mode(dev->mdev) &&
+	if ((is_mdev_switchdev_mode(mlx5r_primary_mdev(dev)) &&
 	     !vport_qcounters_supported(dev)) || !port_num)
 		return &dev->port[0].cnts;
 
-	return is_mdev_switchdev_mode(dev->mdev) ?
+	return is_mdev_switchdev_mode(mlx5r_primary_mdev(dev)) ?
 	       &dev->port[1].cnts : &dev->port[port_num - 1].cnts;
 }
 
@@ -370,8 +370,8 @@ static int mlx5_ib_query_ext_ppcnt_counters(struct mlx5_ib_dev *dev,
 
 	MLX5_SET(ppcnt_reg, in, local_port, 1);
 	MLX5_SET(ppcnt_reg, in, grp, MLX5_ETHERNET_EXTENDED_COUNTERS_GROUP);
-	ret = mlx5_core_access_reg(dev->mdev, in, sz, out, sz, MLX5_REG_PPCNT,
-				   0, 0);
+	ret = mlx5_core_access_reg(mlx5r_primary_mdev(dev), in, sz, out, sz,
+				   MLX5_REG_PPCNT, 0, 0);
 	if (ret)
 		goto free;
 
@@ -437,7 +437,8 @@ static int do_get_hw_stats(struct ib_device *ibdev,
 		       cnts->num_cong_counters +
 		       cnts->num_ext_ppcnt_counters;
 
-	if (is_mdev_switchdev_mode(dev->mdev) && dev->is_rep && port_num != 0)
+	if (is_mdev_switchdev_mode(mlx5r_primary_mdev(dev)) && dev->is_rep &&
+	    port_num != 0)
 		ret = mlx5_ib_query_q_counters_vport(dev, port_num - 1, cnts,
 						     stats);
 	else
@@ -446,16 +447,18 @@ static int do_get_hw_stats(struct ib_device *ibdev,
 		return ret;
 
 	/* We don't expose device counters over Vports */
-	if (is_mdev_switchdev_mode(dev->mdev) && dev->is_rep && port_num != 0)
+	if (is_mdev_switchdev_mode(mlx5r_primary_mdev(dev)) && dev->is_rep &&
+	    port_num != 0)
 		goto done;
 
-	if (MLX5_CAP_PCAM_FEATURE(dev->mdev, rx_icrc_encapsulated_counter)) {
+	if (MLX5_CAP_PCAM_FEATURE(mlx5r_primary_mdev(dev),
+				  rx_icrc_encapsulated_counter)) {
 		ret =  mlx5_ib_query_ext_ppcnt_counters(dev, cnts, stats);
 		if (ret)
 			return ret;
 	}
 
-	if (MLX5_CAP_GEN(dev->mdev, cc_query_allowed)) {
+	if (MLX5_CAP_GEN(mlx5r_primary_mdev(dev), cc_query_allowed)) {
 		if (!port_num)
 			port_num = 1;
 		mdev = mlx5_ib_get_native_port_mdev(dev, port_num, NULL);
@@ -780,7 +783,8 @@ static void mlx5_ib_fill_counters(struct mlx5_ib_dev *dev,
 				  struct rdma_stat_desc *descs, size_t *offsets,
 				  u32 port_num)
 {
-	bool is_vport = is_mdev_switchdev_mode(dev->mdev) &&
+	struct mlx5_core_dev *mdev = mlx5r_primary_mdev(dev);
+	bool is_vport = is_mdev_switchdev_mode(mdev) &&
 			port_num != MLX5_VPORT_HOST_PF;
 	const struct mlx5_ib_counter *names;
 	int j = 0, i, size;
@@ -796,7 +800,7 @@ static void mlx5_ib_fill_counters(struct mlx5_ib_dev *dev,
 	names = is_vport ? vport_out_of_seq_q_cnts : out_of_seq_q_cnts;
 	size = is_vport ? ARRAY_SIZE(vport_out_of_seq_q_cnts) :
 			  ARRAY_SIZE(out_of_seq_q_cnts);
-	if (MLX5_CAP_GEN(dev->mdev, out_of_seq_cnt)) {
+	if (MLX5_CAP_GEN(mdev, out_of_seq_cnt)) {
 		for (i = 0; i < size; i++, j++) {
 			descs[j].name = names[i].name;
 			offsets[j] = names[i].offset;
@@ -806,7 +810,7 @@ static void mlx5_ib_fill_counters(struct mlx5_ib_dev *dev,
 	names = is_vport ? vport_retrans_q_cnts : retrans_q_cnts;
 	size = is_vport ? ARRAY_SIZE(vport_retrans_q_cnts) :
 			  ARRAY_SIZE(retrans_q_cnts);
-	if (MLX5_CAP_GEN(dev->mdev, retransmission_q_counters)) {
+	if (MLX5_CAP_GEN(mdev, retransmission_q_counters)) {
 		for (i = 0; i < size; i++, j++) {
 			descs[j].name = names[i].name;
 			offsets[j] = names[i].offset;
@@ -816,7 +820,7 @@ static void mlx5_ib_fill_counters(struct mlx5_ib_dev *dev,
 	names = is_vport ? vport_extended_err_cnts : extended_err_cnts;
 	size = is_vport ? ARRAY_SIZE(vport_extended_err_cnts) :
 			  ARRAY_SIZE(extended_err_cnts);
-	if (MLX5_CAP_GEN(dev->mdev, enhanced_error_q_counters)) {
+	if (MLX5_CAP_GEN(mdev, enhanced_error_q_counters)) {
 		for (i = 0; i < size; i++, j++) {
 			descs[j].name = names[i].name;
 			offsets[j] = names[i].offset;
@@ -834,14 +838,14 @@ static void mlx5_ib_fill_counters(struct mlx5_ib_dev *dev,
 	if (is_vport)
 		return;
 
-	if (MLX5_CAP_GEN(dev->mdev, cc_query_allowed)) {
+	if (MLX5_CAP_GEN(mdev, cc_query_allowed)) {
 		for (i = 0; i < ARRAY_SIZE(cong_cnts); i++, j++) {
 			descs[j].name = cong_cnts[i].name;
 			offsets[j] = cong_cnts[i].offset;
 		}
 	}
 
-	if (MLX5_CAP_PCAM_FEATURE(dev->mdev, rx_icrc_encapsulated_counter)) {
+	if (MLX5_CAP_PCAM_FEATURE(mdev, rx_icrc_encapsulated_counter)) {
 		for (i = 0; i < ARRAY_SIZE(ext_ppcnt_cnts); i++, j++) {
 			descs[j].name = ext_ppcnt_cnts[i].name;
 			offsets[j] = ext_ppcnt_cnts[i].offset;
@@ -854,7 +858,7 @@ static void mlx5_ib_fill_counters(struct mlx5_ib_dev *dev,
 		descs[j].priv = &basic_op_cnts[i].type;
 	}
 
-	if (MLX5_CAP_FLOWTABLE(dev->mdev,
+	if (MLX5_CAP_FLOWTABLE(mdev,
 			       ft_field_support_2_nic_receive_rdma.bth_opcode)) {
 		for (i = 0; i < ARRAY_SIZE(rdmarx_cnp_op_cnts); i++, j++) {
 			descs[j].name = rdmarx_cnp_op_cnts[i].name;
@@ -863,7 +867,7 @@ static void mlx5_ib_fill_counters(struct mlx5_ib_dev *dev,
 		}
 	}
 
-	if (MLX5_CAP_FLOWTABLE(dev->mdev,
+	if (MLX5_CAP_FLOWTABLE(mdev,
 			       ft_field_support_2_nic_transmit_rdma.bth_opcode)) {
 		for (i = 0; i < ARRAY_SIZE(rdmatx_cnp_op_cnts); i++, j++) {
 			descs[j].name = rdmatx_cnp_op_cnts[i].name;
@@ -883,7 +887,8 @@ static void mlx5_ib_fill_counters(struct mlx5_ib_dev *dev,
 static int __mlx5_ib_alloc_counters(struct mlx5_ib_dev *dev,
 				    struct mlx5_ib_counters *cnts, u32 port_num)
 {
-	bool is_vport = is_mdev_switchdev_mode(dev->mdev) &&
+	struct mlx5_core_dev *mdev = mlx5r_primary_mdev(dev);
+	bool is_vport = is_mdev_switchdev_mode(mdev) &&
 			port_num != MLX5_VPORT_HOST_PF;
 	u32 num_counters, num_op_counters = 0, size;
 
@@ -893,17 +898,17 @@ static int __mlx5_ib_alloc_counters(struct mlx5_ib_dev *dev,
 
 	size = is_vport ? ARRAY_SIZE(vport_out_of_seq_q_cnts) :
 			  ARRAY_SIZE(out_of_seq_q_cnts);
-	if (MLX5_CAP_GEN(dev->mdev, out_of_seq_cnt))
+	if (MLX5_CAP_GEN(mdev, out_of_seq_cnt))
 		num_counters += size;
 
 	size = is_vport ? ARRAY_SIZE(vport_retrans_q_cnts) :
 			  ARRAY_SIZE(retrans_q_cnts);
-	if (MLX5_CAP_GEN(dev->mdev, retransmission_q_counters))
+	if (MLX5_CAP_GEN(mdev, retransmission_q_counters))
 		num_counters += size;
 
 	size = is_vport ? ARRAY_SIZE(vport_extended_err_cnts) :
 			  ARRAY_SIZE(extended_err_cnts);
-	if (MLX5_CAP_GEN(dev->mdev, enhanced_error_q_counters))
+	if (MLX5_CAP_GEN(mdev, enhanced_error_q_counters))
 		num_counters += size;
 
 	size = is_vport ? ARRAY_SIZE(vport_roce_accl_cnts) :
@@ -915,11 +920,11 @@ static int __mlx5_ib_alloc_counters(struct mlx5_ib_dev *dev,
 	if (is_vport)
 		goto skip_non_qcounters;
 
-	if (MLX5_CAP_GEN(dev->mdev, cc_query_allowed)) {
+	if (MLX5_CAP_GEN(mdev, cc_query_allowed)) {
 		cnts->num_cong_counters = ARRAY_SIZE(cong_cnts);
 		num_counters += ARRAY_SIZE(cong_cnts);
 	}
-	if (MLX5_CAP_PCAM_FEATURE(dev->mdev, rx_icrc_encapsulated_counter)) {
+	if (MLX5_CAP_PCAM_FEATURE(mdev, rx_icrc_encapsulated_counter)) {
 		cnts->num_ext_ppcnt_counters = ARRAY_SIZE(ext_ppcnt_cnts);
 		num_counters += ARRAY_SIZE(ext_ppcnt_cnts);
 	}
@@ -928,11 +933,11 @@ static int __mlx5_ib_alloc_counters(struct mlx5_ib_dev *dev,
 
 	num_op_counters += ARRAY_SIZE(packets_op_cnts);
 
-	if (MLX5_CAP_FLOWTABLE(dev->mdev,
+	if (MLX5_CAP_FLOWTABLE(mdev,
 			       ft_field_support_2_nic_receive_rdma.bth_opcode))
 		num_op_counters += ARRAY_SIZE(rdmarx_cnp_op_cnts);
 
-	if (MLX5_CAP_FLOWTABLE(dev->mdev,
+	if (MLX5_CAP_FLOWTABLE(mdev,
 			       ft_field_support_2_nic_transmit_rdma.bth_opcode))
 		num_op_counters += ARRAY_SIZE(rdmatx_cnp_op_cnts);
 
@@ -1010,7 +1015,7 @@ static void mlx5_ib_dealloc_counters(struct mlx5_ib_dev *dev)
 	struct mlx5r_gvmi *gvmi;
 	int i, j, k;
 
-	if (is_mdev_switchdev_mode(dev->mdev))
+	if (is_mdev_switchdev_mode(mlx5r_primary_mdev(dev)))
 		num_cnt_ports = min(2, num_cnt_ports);
 
 	MLX5_SET(dealloc_q_counter_in, in, opcode,
@@ -1058,7 +1063,7 @@ static int mlx5_ib_alloc_counters(struct mlx5_ib_dev *dev)
 	bool is_shared;
 
 	MLX5_SET(alloc_q_counter_in, in, opcode, MLX5_CMD_OP_ALLOC_Q_COUNTER);
-	is_shared = MLX5_CAP_GEN(dev->mdev, log_max_uctx) != 0;
+	is_shared = MLX5_CAP_GEN(mlx5r_primary_mdev(dev), log_max_uctx) != 0;
 
 	/*
 	 * In switchdev we need to allocate two ports, one that is used for
@@ -1066,7 +1071,7 @@ static int mlx5_ib_alloc_counters(struct mlx5_ib_dev *dev)
 	 * this device, while the other is used as a helper for PF to be able to
 	 * query all other vports.
 	 */
-	if (is_mdev_switchdev_mode(dev->mdev))
+	if (is_mdev_switchdev_mode(mlx5r_primary_mdev(dev)))
 		num_cnt_ports = min(2, num_cnt_ports);
 
 	for (i = 0; i < num_cnt_ports; i++) {
@@ -1378,10 +1383,10 @@ int mlx5_ib_counters_init(struct mlx5_ib_dev *dev)
 {
 	ib_set_device_ops(&dev->ib_dev, &counters_ops);
 
-	if (!MLX5_CAP_GEN(dev->mdev, max_qp_cnt))
+	if (!MLX5_CAP_GEN(mlx5r_primary_mdev(dev), max_qp_cnt))
 		return 0;
 
-	if (is_mdev_switchdev_mode(dev->mdev)) {
+	if (is_mdev_switchdev_mode(mlx5r_primary_mdev(dev))) {
 		ib_set_device_ops(&dev->ib_dev, &hw_switchdev_stats_ops);
 		if (vport_qcounters_supported(dev))
 			ib_set_device_ops(&dev->ib_dev, &hw_switchdev_vport_op);
@@ -1393,7 +1398,7 @@ int mlx5_ib_counters_init(struct mlx5_ib_dev *dev)
 
 void mlx5_ib_counters_cleanup(struct mlx5_ib_dev *dev)
 {
-	if (!MLX5_CAP_GEN(dev->mdev, max_qp_cnt))
+	if (!MLX5_CAP_GEN(mlx5r_primary_mdev(dev), max_qp_cnt))
 		return;
 
 	mlx5_ib_dealloc_counters(dev);

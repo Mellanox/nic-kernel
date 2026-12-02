@@ -112,7 +112,7 @@ static enum rdma_link_layer
 mlx5_ib_port_link_layer(struct ib_device *device, u32 port_num)
 {
 	struct mlx5_ib_dev *dev = to_dev(device);
-	int port_type_cap = MLX5_CAP_GEN(dev->mdev, port_type);
+	int port_type_cap = MLX5_CAP_GEN(mlx5r_primary_mdev(dev), port_type);
 
 	return mlx5_port_type_cap_to_rdma_ll(port_type_cap);
 }
@@ -324,15 +324,15 @@ struct mlx5_core_dev *mlx5_ib_get_native_port_mdev(struct mlx5_ib_dev *ibdev,
 		if (native_port_num)
 			*native_port_num = smi_to_native_portnum(ibdev,
 								 ib_port_num);
-		return ibdev->mdev;
+		return mlx5r_primary_mdev(ibdev);
 
 	}
 
-	if (!mlx5_core_mp_enabled(ibdev->mdev) ||
+	if (!mlx5_core_mp_enabled(mlx5r_primary_mdev(ibdev)) ||
 	    ll != IB_LINK_LAYER_ETHERNET) {
 		if (native_port_num)
 			*native_port_num = ib_port_num;
-		return ibdev->mdev;
+		return mlx5r_primary_mdev(ibdev);
 	}
 
 	if (native_port_num)
@@ -361,7 +361,8 @@ void mlx5_ib_put_native_port_mdev(struct mlx5_ib_dev *ibdev, u32 port_num)
 	struct mlx5_ib_multiport_info *mpi;
 	struct mlx5_ib_port *port;
 
-	if (!mlx5_core_mp_enabled(ibdev->mdev) || ll != IB_LINK_LAYER_ETHERNET)
+	if (!mlx5_core_mp_enabled(mlx5r_primary_mdev(ibdev)) ||
+	    ll != IB_LINK_LAYER_ETHERNET)
 		return;
 
 	port = &ibdev->port[port_num - 1];
@@ -554,7 +555,7 @@ static int mlx5_query_port_roce(struct ib_device *device, u32 port_num,
 		 * info for the master port instead.
 		 */
 		put_mdev = false;
-		mdev = dev->mdev;
+		mdev = mlx5r_primary_mdev(dev);
 		mdev_port_num = 1;
 		port_num = 1;
 	}
@@ -588,18 +589,19 @@ static int mlx5_query_port_roce(struct ib_device *device, u32 port_num,
 	translate_eth_proto_oper(eth_prot_oper, &props->active_speed,
 				 &props->active_width, ext);
 
-	if (!dev->is_rep && dev->mdev->roce.roce_en) {
+	if (!dev->is_rep && mlx5r_primary_mdev(dev)->roce.roce_en) {
 		u16 qkey_viol_cntr;
 
 		props->port_cap_flags |= IB_PORT_CM_SUP;
 		props->ip_gids = true;
-		props->gid_tbl_len = MLX5_CAP_ROCE(dev->mdev,
+		props->gid_tbl_len = MLX5_CAP_ROCE(mlx5r_primary_mdev(dev),
 						   roce_address_table_size);
 		mlx5_query_nic_vport_qkey_viol_cntr(mdev, &qkey_viol_cntr);
 		props->qkey_viol_cntr = qkey_viol_cntr;
 	}
 	props->max_mtu          = IB_MTU_4096;
-	props->max_msg_sz       = MLX5_CAP_GEN_LOGSZ_U32(dev->mdev, log_max_msg);
+	props->max_msg_sz       =
+		MLX5_CAP_GEN_LOGSZ_U32(mlx5r_primary_mdev(dev), log_max_msg);
 	props->pkey_tbl_len     = 1;
 	props->state            = IB_PORT_DOWN;
 	props->phys_state       = IB_PORT_PHYS_STATE_DISABLED;
@@ -733,8 +735,9 @@ __be16 mlx5_get_roce_udp_sport_min(const struct mlx5_core_dev *mdev,
 
 static int mlx5_use_mad_ifc(struct mlx5_ib_dev *dev)
 {
-	if (MLX5_CAP_GEN(dev->mdev, port_type) == MLX5_CAP_PORT_TYPE_IB)
-		return !MLX5_CAP_GEN(dev->mdev, ib_virt);
+	if (MLX5_CAP_GEN(mlx5r_primary_mdev(dev),
+			 port_type) == MLX5_CAP_PORT_TYPE_IB)
+		return !MLX5_CAP_GEN(mlx5r_primary_mdev(dev), ib_virt);
 	return 0;
 }
 
@@ -761,9 +764,11 @@ static void get_atomic_caps(struct mlx5_ib_dev *dev,
 			    struct ib_device_attr *props)
 {
 	u8 tmp;
-	u8 atomic_operations = MLX5_CAP_ATOMIC(dev->mdev, atomic_operations);
+	u8 atomic_operations = MLX5_CAP_ATOMIC(mlx5r_primary_mdev(dev),
+					       atomic_operations);
 	u8 atomic_req_8B_endianness_mode =
-		MLX5_CAP_ATOMIC(dev->mdev, atomic_req_8B_endianness_mode);
+		MLX5_CAP_ATOMIC(mlx5r_primary_mdev(dev),
+				atomic_req_8B_endianness_mode);
 
 	/* Check if HW supports 8 bytes standard atomic operations and capable
 	 * of host endianness respond
@@ -781,7 +786,8 @@ static void get_atomic_caps(struct mlx5_ib_dev *dev,
 static void get_atomic_caps_qp(struct mlx5_ib_dev *dev,
 			       struct ib_device_attr *props)
 {
-	u8 atomic_size_qp = MLX5_CAP_ATOMIC(dev->mdev, atomic_size_qp);
+	u8 atomic_size_qp = MLX5_CAP_ATOMIC(mlx5r_primary_mdev(dev),
+					    atomic_size_qp);
 
 	get_atomic_caps(dev, atomic_size_qp, props);
 }
@@ -790,7 +796,7 @@ static int mlx5_query_system_image_guid(struct ib_device *ibdev,
 					__be64 *sys_image_guid)
 {
 	struct mlx5_ib_dev *dev = to_dev(ibdev);
-	struct mlx5_core_dev *mdev = dev->mdev;
+	struct mlx5_core_dev *mdev = mlx5r_primary_mdev(dev);
 	u64 tmp;
 	int err;
 
@@ -822,7 +828,7 @@ static int mlx5_query_max_pkeys(struct ib_device *ibdev,
 				u16 *max_pkeys)
 {
 	struct mlx5_ib_dev *dev = to_dev(ibdev);
-	struct mlx5_core_dev *mdev = dev->mdev;
+	struct mlx5_core_dev *mdev = mlx5r_primary_mdev(dev);
 
 	switch (mlx5_get_vport_access_method(ibdev)) {
 	case MLX5_VPORT_ACCESS_METHOD_MAD:
@@ -850,7 +856,8 @@ static int mlx5_query_vendor_id(struct ib_device *ibdev,
 
 	case MLX5_VPORT_ACCESS_METHOD_HCA:
 	case MLX5_VPORT_ACCESS_METHOD_NIC:
-		return mlx5_core_query_vendor_id(dev->mdev, vendor_id);
+		return mlx5_core_query_vendor_id(mlx5r_primary_mdev(dev),
+						 vendor_id);
 
 	default:
 		return -EINVAL;
@@ -868,11 +875,13 @@ static int mlx5_query_node_guid(struct mlx5_ib_dev *dev,
 		return mlx5_query_mad_ifc_node_guid(dev, node_guid);
 
 	case MLX5_VPORT_ACCESS_METHOD_HCA:
-		err = mlx5_query_hca_vport_node_guid(dev->mdev, &tmp);
+		err = mlx5_query_hca_vport_node_guid(mlx5r_primary_mdev(dev),
+						     &tmp);
 		break;
 
 	case MLX5_VPORT_ACCESS_METHOD_NIC:
-		err = mlx5_query_nic_vport_node_guid(dev->mdev, 0, false, &tmp);
+		err = mlx5_query_nic_vport_node_guid(mlx5r_primary_mdev(dev),
+						     0, false, &tmp);
 		break;
 
 	default:
@@ -898,7 +907,8 @@ static int mlx5_query_node_desc(struct mlx5_ib_dev *dev, char *node_desc)
 
 	memset(&in, 0, sizeof(in));
 
-	return mlx5_core_access_reg(dev->mdev, &in, sizeof(in), node_desc,
+	return mlx5_core_access_reg(mlx5r_primary_mdev(dev), &in, sizeof(in),
+				    node_desc,
 				    sizeof(struct mlx5_reg_node_desc),
 				    MLX5_REG_NODE_DESC, 0, 0);
 }
@@ -945,7 +955,7 @@ static u32 mlx5_ib_calc_max_sq_overhead(void)
 
 static u32 mlx5_ib_calc_max_qp_wr(struct mlx5_ib_dev *dev)
 {
-	struct mlx5_core_dev *mdev = dev->mdev;
+	struct mlx5_core_dev *mdev = mlx5r_primary_mdev(dev);
 	u64 max_wqe_bb_units = MLX5_CAP_GEN_LOGSZ_U32(mdev, log_max_qp_sz);
 	u32 max_wqe_size;
 	/* max QP overhead + 1 SGE, no inline, no special features */
@@ -966,7 +976,7 @@ static int mlx5_ib_query_device(struct ib_device *ibdev,
 {
 	size_t uhw_outlen = (uhw) ? uhw->outlen : 0;
 	struct mlx5_ib_dev *dev = to_dev(ibdev);
-	struct mlx5_core_dev *mdev = dev->mdev;
+	struct mlx5_core_dev *mdev = mlx5r_primary_mdev(dev);
 	int err = -ENOMEM;
 	int max_sq_desc;
 	int max_rq_sg;
@@ -998,9 +1008,9 @@ static int mlx5_ib_query_device(struct ib_device *ibdev,
 	if (err)
 		return err;
 
-	props->fw_ver = ((u64)fw_rev_maj(dev->mdev) << 32) |
-		(fw_rev_min(dev->mdev) << 16) |
-		fw_rev_sub(dev->mdev);
+	props->fw_ver = ((u64)fw_rev_maj(mdev) << 32) |
+		(fw_rev_min(mdev) << 16) |
+		fw_rev_sub(mdev);
 	props->device_cap_flags    = IB_DEVICE_CHANGE_PHY_PORT |
 		IB_DEVICE_PORT_ACTIVE_EVENT		|
 		IB_DEVICE_SYS_IMAGE_GUID		|
@@ -1022,7 +1032,7 @@ static int mlx5_ib_query_device(struct ib_device *ibdev,
 		props->kernel_cap_flags |= IBK_SG_GAPS_REG;
 	}
 	/* IB_WR_REG_MR always requires changing the entity size with UMR */
-	if (!MLX5_CAP_GEN(dev->mdev, umr_modify_entity_size_disabled))
+	if (!MLX5_CAP_GEN(mdev, umr_modify_entity_size_disabled))
 		props->device_cap_flags |= IB_DEVICE_MEM_MGT_EXTENSIONS;
 	if (MLX5_CAP_GEN(mdev, sho)) {
 		props->kernel_cap_flags |= IBK_INTEGRITY_HANDOVER;
@@ -1036,14 +1046,14 @@ static int mlx5_ib_query_device(struct ib_device *ibdev,
 	if (MLX5_CAP_GEN(mdev, block_lb_mc))
 		props->kernel_cap_flags |= IBK_BLOCK_MULTICAST_LOOPBACK;
 
-	if (MLX5_CAP_GEN(dev->mdev, eth_net_offloads) && raw_support) {
+	if (MLX5_CAP_GEN(mdev, eth_net_offloads) && raw_support) {
 		if (MLX5_CAP_ETH(mdev, csum_cap)) {
 			/* Legacy bit to support old userspace libraries */
 			props->device_cap_flags |= IB_DEVICE_RAW_IP_CSUM;
 			props->raw_packet_caps |= IB_RAW_PACKET_CAP_IP_CSUM;
 		}
 
-		if (MLX5_CAP_ETH(dev->mdev, vlan_cap))
+		if (MLX5_CAP_ETH(mdev, vlan_cap))
 			props->raw_packet_caps |=
 				IB_RAW_PACKET_CAP_CVLAN_STRIPPING;
 
@@ -1084,8 +1094,8 @@ static int mlx5_ib_query_device(struct ib_device *ibdev,
 		props->kernel_cap_flags |= IBK_UD_TSO;
 	}
 
-	if (MLX5_CAP_GEN(dev->mdev, rq_delay_drop) &&
-	    MLX5_CAP_GEN(dev->mdev, general_notification_event) &&
+	if (MLX5_CAP_GEN(mdev, rq_delay_drop) &&
+	    MLX5_CAP_GEN(mdev, general_notification_event) &&
 	    raw_support)
 		props->raw_packet_caps |= IB_RAW_PACKET_CAP_DELAY_DROP;
 
@@ -1093,8 +1103,8 @@ static int mlx5_ib_query_device(struct ib_device *ibdev,
 	    MLX5_CAP_IPOIB_ENHANCED(mdev, csum_cap))
 		props->device_cap_flags |= IB_DEVICE_UD_IP_CSUM;
 
-	if (MLX5_CAP_GEN(dev->mdev, eth_net_offloads) &&
-	    MLX5_CAP_ETH(dev->mdev, scatter_fcs) &&
+	if (MLX5_CAP_GEN(mdev, eth_net_offloads) &&
+	    MLX5_CAP_ETH(mdev, scatter_fcs) &&
 	    raw_support) {
 		/* Legacy bit to support old userspace libraries */
 		props->device_cap_flags |= IB_DEVICE_RAW_SCATTER_FCS;
@@ -1104,7 +1114,7 @@ static int mlx5_ib_query_device(struct ib_device *ibdev,
 	if (dev->memic_supported)
 		props->max_dm_size = MLX5_CAP_DEV_MEM(mdev, max_memic_size);
 
-	if (mlx5_get_flow_namespace(dev->mdev, MLX5_FLOW_NAMESPACE_BYPASS))
+	if (mlx5_get_flow_namespace(mdev, MLX5_FLOW_NAMESPACE_BYPASS))
 		props->device_cap_flags |= IB_DEVICE_MANAGED_FLOW_STEERING;
 
 	if (MLX5_CAP_GEN(mdev, end_pad))
@@ -1187,12 +1197,12 @@ static int mlx5_ib_query_device(struct ib_device *ibdev,
 	if (mlx5_ib_port_link_layer(ibdev, 1) ==
 	    IB_LINK_LAYER_ETHERNET && raw_support) {
 		props->rss_caps.max_rwq_indirection_tables =
-			MLX5_CAP_GEN_LOGSZ_U32(dev->mdev, log_max_rqt);
+			MLX5_CAP_GEN_LOGSZ_U32(mdev, log_max_rqt);
 		props->rss_caps.max_rwq_indirection_table_size =
-			MLX5_CAP_GEN_LOGSZ_U32(dev->mdev, log_max_rqt_size);
+			MLX5_CAP_GEN_LOGSZ_U32(mdev, log_max_rqt_size);
 		props->rss_caps.supported_qpts = 1 << IB_QPT_RAW_PACKET;
 		props->max_wq_type_rq =
-			MLX5_CAP_GEN_LOGSZ_U32(dev->mdev, log_max_rq);
+			MLX5_CAP_GEN_LOGSZ_U32(mdev, log_max_rq);
 	}
 
 	if (MLX5_CAP_GEN(mdev, tag_matching)) {
@@ -1209,7 +1219,7 @@ static int mlx5_ib_query_device(struct ib_device *ibdev,
 		props->tm_caps.max_rndv_hdr_size = MLX5_TM_MAX_RNDV_MSG_SIZE;
 	}
 
-	if (MLX5_CAP_GEN(dev->mdev, cq_moderation)) {
+	if (MLX5_CAP_GEN(mdev, cq_moderation)) {
 		props->cq_caps.max_cq_moderation_count =
 						MLX5_MAX_CQ_COUNT;
 		props->cq_caps.max_cq_moderation_period =
@@ -1219,16 +1229,16 @@ static int mlx5_ib_query_device(struct ib_device *ibdev,
 	if (offsetofend(typeof(resp), cqe_comp_caps) <= uhw_outlen) {
 		resp.response_length += sizeof(resp.cqe_comp_caps);
 
-		if (MLX5_CAP_GEN(dev->mdev, cqe_compression)) {
+		if (MLX5_CAP_GEN(mdev, cqe_compression)) {
 			resp.cqe_comp_caps.max_num =
-				MLX5_CAP_GEN(dev->mdev,
+				MLX5_CAP_GEN(mdev,
 					     cqe_compression_max_num);
 
 			resp.cqe_comp_caps.supported_format =
 				MLX5_IB_CQE_RES_FORMAT_HASH |
 				MLX5_IB_CQE_RES_FORMAT_CSUM;
 
-			if (MLX5_CAP_GEN(dev->mdev, mini_cqe_resp_stride_index))
+			if (MLX5_CAP_GEN(mdev, mini_cqe_resp_stride_index))
 				resp.cqe_comp_caps.supported_format |=
 					MLX5_IB_CQE_RES_FORMAT_CSUM_STRIDX;
 		}
@@ -1327,7 +1337,7 @@ static int mlx5_ib_query_device(struct ib_device *ibdev,
 				MLX5_MIN_SINGLE_STRIDE_LOG_NUM_BYTES;
 			resp.striding_rq_caps.max_single_stride_log_num_of_bytes =
 				MLX5_MAX_SINGLE_STRIDE_LOG_NUM_BYTES;
-			if (MLX5_CAP_GEN(dev->mdev, ext_stride_num_range))
+			if (MLX5_CAP_GEN(mdev, ext_stride_num_range))
 				resp.striding_rq_caps
 					.min_single_wqe_log_num_of_strides =
 					MLX5_EXT_MIN_SINGLE_WQE_LOG_NUM_STRIDES;
@@ -1483,7 +1493,7 @@ static int mlx5_query_hca_port(struct ib_device *ibdev, u32 port,
 			       struct ib_port_attr *props)
 {
 	struct mlx5_ib_dev *dev = to_dev(ibdev);
-	struct mlx5_core_dev *mdev = dev->mdev;
+	struct mlx5_core_dev *mdev = mlx5r_primary_mdev(dev);
 	struct mlx5_hca_vport_context *rep;
 	u8 vl_hw_cap, plane_index = 0;
 	u16 max_mtu;
@@ -1592,7 +1602,7 @@ int mlx5_ib_query_port(struct ib_device *ibdev, u32 port,
 			/* If the port isn't affiliated yet query the master.
 			 * The master and slave will have the same values.
 			 */
-			mdev = dev->mdev;
+			mdev = mlx5r_primary_mdev(dev);
 			port = 1;
 			put_mdev = false;
 		}
@@ -1671,7 +1681,7 @@ static int mlx5_ib_query_port_speed_from_vport(struct mlx5_core_dev *mdev,
 static int mlx5_ib_query_port_speed_from_bond(struct mlx5_ib_dev *dev,
 					      u32 port_num, u64 *speed)
 {
-	struct mlx5_core_dev *mdev = dev->mdev;
+	struct mlx5_core_dev *mdev = mlx5r_primary_mdev(dev);
 	u32 bond_speed;
 	int err;
 
@@ -1689,11 +1699,12 @@ static int mlx5_ib_query_port_speed_non_rep(struct mlx5_ib_dev *dev,
 {
 	u16 op_mod = MLX5_VPORT_STATE_OP_MOD_VNIC_VPORT;
 
-	if (mlx5_lag_is_roce(dev->mdev))
+	if (mlx5_lag_is_roce(mlx5r_primary_mdev(dev)))
 		return mlx5_ib_query_port_speed_from_bond(dev, port_num,
 							  speed);
 
-	return mlx5_ib_query_port_speed_from_vport(dev->mdev, op_mod, 0, false,
+	return mlx5_ib_query_port_speed_from_vport(mlx5r_primary_mdev(dev),
+						   op_mod, 0, false,
 						   speed, dev, port_num);
 }
 
@@ -1723,7 +1734,8 @@ static int mlx5_ib_query_port_speed_rep(struct mlx5_ib_dev *dev, u32 port_num,
 	}
 
 	op_mod = MLX5_VPORT_STATE_OP_MOD_ESW_VPORT;
-	return mlx5_ib_query_port_speed_from_vport(dev->mdev, op_mod,
+	return mlx5_ib_query_port_speed_from_vport(mlx5r_primary_mdev(dev),
+						   op_mod,
 						   rep->vport, true, speed, dev,
 						   port_num);
 }
@@ -1733,7 +1745,8 @@ int mlx5_ib_query_port_speed(struct ib_device *ibdev, u32 port_num, u64 *speed)
 	struct mlx5_ib_dev *dev = to_dev(ibdev);
 
 	if (mlx5_ib_port_link_layer(ibdev, port_num) ==
-	    IB_LINK_LAYER_INFINIBAND || mlx5_core_mp_enabled(dev->mdev))
+	    IB_LINK_LAYER_INFINIBAND ||
+	    mlx5_core_mp_enabled(mlx5r_primary_mdev(dev)))
 		return mlx5_ib_query_port_speed_from_port(dev, port_num, speed);
 	else if (!dev->is_rep)
 		return mlx5_ib_query_port_speed_non_rep(dev, port_num, speed);
@@ -1745,7 +1758,7 @@ static int mlx5_ib_query_gid(struct ib_device *ibdev, u32 port, int index,
 			     union ib_gid *gid)
 {
 	struct mlx5_ib_dev *dev = to_dev(ibdev);
-	struct mlx5_core_dev *mdev = dev->mdev;
+	struct mlx5_core_dev *mdev = mlx5r_primary_mdev(dev);
 
 	switch (mlx5_get_vport_access_method(ibdev)) {
 	case MLX5_VPORT_ACCESS_METHOD_MAD:
@@ -1775,7 +1788,7 @@ static int mlx5_query_hca_nic_pkey(struct ib_device *ibdev, u32 port,
 		 * port. For RoCE the PKey tables will be the same.
 		 */
 		put_mdev = false;
-		mdev = dev->mdev;
+		mdev = mlx5r_primary_mdev(dev);
 		mdev_port_num = 1;
 	}
 
@@ -1821,7 +1834,8 @@ static int mlx5_ib_modify_device(struct ib_device *ibdev, int mask,
 	 * a 144 trap.  If cmd fails, just ignore.
 	 */
 	memcpy(&in, props->node_desc, IB_DEVICE_NODE_DESC_MAX);
-	err = mlx5_core_access_reg(dev->mdev, &in, sizeof(in), &out,
+	err = mlx5_core_access_reg(mlx5r_primary_mdev(dev), &in, sizeof(in),
+				   &out,
 				   sizeof(out), MLX5_REG_NODE_DESC, 0, 1);
 	if (err)
 		return err;
@@ -1883,7 +1897,7 @@ static int mlx5_ib_modify_port(struct ib_device *ibdev, u32 port, int mask,
 	if (!is_ib)
 		return 0;
 
-	if (MLX5_CAP_GEN(dev->mdev, ib_virt) && is_ib) {
+	if (MLX5_CAP_GEN(mlx5r_primary_mdev(dev), ib_virt) && is_ib) {
 		change_mask = props->clr_port_cap_mask | props->set_port_cap_mask;
 		value = ~props->clr_port_cap_mask | props->set_port_cap_mask;
 		return set_port_caps_atomic(dev, port, change_mask, value);
@@ -1898,7 +1912,7 @@ static int mlx5_ib_modify_port(struct ib_device *ibdev, u32 port, int mask,
 	tmp = (attr.port_cap_flags | props->set_port_cap_mask) &
 		~props->clr_port_cap_mask;
 
-	err = mlx5_set_port_caps(dev->mdev, port, tmp);
+	err = mlx5_set_port_caps(mlx5r_primary_mdev(dev), port, tmp);
 
 out:
 	mutex_unlock(&dev->cap_mask_mutex);
@@ -1920,7 +1934,8 @@ static u16 calc_dynamic_bfregs(int uars_per_sys_page)
 	return MLX5_MAX_DYN_BFREGS;
 }
 
-static int calc_total_bfregs(struct mlx5_ib_dev *dev, bool lib_uar_4k,
+static int calc_total_bfregs(struct mlx5_ib_dev *dev,
+			     struct mlx5_core_dev *mdev, bool lib_uar_4k,
 			     struct mlx5_ib_alloc_ucontext_req_v2 *req,
 			     struct mlx5_bfreg_info *bfregi)
 {
@@ -1937,7 +1952,7 @@ static int calc_total_bfregs(struct mlx5_ib_dev *dev, bool lib_uar_4k,
 	if (req->total_num_bfregs > MLX5_MAX_BFREGS)
 		return -ENOMEM;
 
-	uars_per_sys_page = get_uars_per_sys_page(dev->mdev, lib_uar_4k);
+	uars_per_sys_page = get_uars_per_sys_page(mdev, lib_uar_4k);
 	bfregs_per_sys_page = uars_per_sys_page * MLX5_NON_FP_BFREGS_PER_UAR;
 	/* This holds the required static allocation asked by the user */
 	req->total_num_bfregs = ALIGN(req->total_num_bfregs, bfregs_per_sys_page);
@@ -1950,7 +1965,7 @@ static int calc_total_bfregs(struct mlx5_ib_dev *dev, bool lib_uar_4k,
 	bfregi->num_sys_pages = bfregi->total_num_bfregs / bfregs_per_sys_page;
 
 	mlx5_ib_dbg(dev, "uar_4k: fw support %s, lib support %s, user requested %d bfregs, allocated %d, total bfregs %d, using %d sys pages\n",
-		    MLX5_CAP_GEN(dev->mdev, uar_4k) ? "yes" : "no",
+		    MLX5_CAP_GEN(mdev, uar_4k) ? "yes" : "no",
 		    lib_uar_4k ? "yes" : "no", ref_bfregs,
 		    req->total_num_bfregs, bfregi->total_num_bfregs,
 		    bfregi->num_sys_pages);
@@ -2322,7 +2337,7 @@ static int mlx5_ib_alloc_ucontext(struct ib_ucontext *uctx,
 	}
 
 	/* updates req->total_num_bfregs */
-	err = calc_total_bfregs(dev, lib_uar_4k, &req, bfregi);
+	err = calc_total_bfregs(dev, mdev, lib_uar_4k, &req, bfregi);
 	if (err)
 		goto out_ucap;
 
@@ -2372,7 +2387,8 @@ uar_done:
 	print_lib_caps(dev, context->lib_caps);
 
 	if (mlx5_ib_lag_should_assign_affinity(dev, mdev)) {
-		u32 port = mlx5_core_native_port_num(dev->mdev) - 1;
+		struct mlx5_core_dev *primary = mlx5r_primary_mdev(dev);
+		u32 port = mlx5_core_native_port_num(primary) - 1;
 
 		atomic_set(&context->tx_port_affinity,
 			   atomic_add_return(
@@ -2936,13 +2952,14 @@ static int mlx5_ib_mcg_detach(struct ib_qp *ibqp, union ib_gid *gid, u16 lid)
 
 static int init_node_data(struct mlx5_ib_dev *dev)
 {
+	struct mlx5_core_dev *mdev = mlx5r_primary_mdev(dev);
 	int err;
 
 	err = mlx5_query_node_desc(dev, dev->ib_dev.node_desc);
 	if (err)
 		return err;
 
-	dev->mdev->rev_id = dev->mdev->pdev->revision;
+	mdev->rev_id = mdev->pdev->revision;
 
 	return mlx5_query_node_guid(dev, &dev->ib_dev.node_guid);
 }
@@ -2983,7 +3000,8 @@ static ssize_t hca_type_show(struct device *device,
 	struct mlx5_ib_dev *dev =
 		rdma_device_to_drv_device(device, struct mlx5_ib_dev, ib_dev);
 
-	return sysfs_emit(buf, "MT%d\n", dev->mdev->pdev->device);
+	return sysfs_emit(buf, "MT%d\n",
+			  mlx5r_primary_mdev(dev)->pdev->device);
 }
 static DEVICE_ATTR_RO(hca_type);
 
@@ -2993,7 +3011,7 @@ static ssize_t hw_rev_show(struct device *device,
 	struct mlx5_ib_dev *dev =
 		rdma_device_to_drv_device(device, struct mlx5_ib_dev, ib_dev);
 
-	return sysfs_emit(buf, "%x\n", dev->mdev->rev_id);
+	return sysfs_emit(buf, "%x\n", mlx5r_primary_mdev(dev)->rev_id);
 }
 static DEVICE_ATTR_RO(hw_rev);
 
@@ -3004,7 +3022,7 @@ static ssize_t board_id_show(struct device *device,
 		rdma_device_to_drv_device(device, struct mlx5_ib_dev, ib_dev);
 
 	return sysfs_emit(buf, "%.*s\n", MLX5_BOARD_ID_LEN,
-			  dev->mdev->board_id);
+			  mlx5r_primary_mdev(dev)->board_id);
 }
 static DEVICE_ATTR_RO(board_id);
 
@@ -3486,24 +3504,25 @@ static int mlx5_ib_get_plane_num(struct mlx5_core_dev *mdev, u8 *num_plane)
 
 static int set_has_smi_cap(struct mlx5_ib_dev *dev)
 {
+	struct mlx5_core_dev *mdev = mlx5r_primary_mdev(dev);
 	struct mlx5_hca_vport_context vport_ctx;
 	int err;
 	int port;
 
-	if (MLX5_CAP_GEN(dev->mdev, port_type) != MLX5_CAP_PORT_TYPE_IB)
+	if (MLX5_CAP_GEN(mdev, port_type) != MLX5_CAP_PORT_TYPE_IB)
 		return 0;
 
 	for (port = 1; port <= dev->num_ports; port++) {
 		if (dev->num_plane) {
 			dev->port_caps[port - 1].has_smi = false;
 			continue;
-		} else if (!MLX5_CAP_GEN(dev->mdev, ib_virt) ||
+		} else if (!MLX5_CAP_GEN(mdev, ib_virt) ||
 			dev->ib_dev.type == RDMA_DEVICE_TYPE_SMI) {
 			dev->port_caps[port - 1].has_smi = true;
 			continue;
 		}
 
-		err = mlx5_query_hca_vport_context(dev->mdev, 0, port, 0,
+		err = mlx5_query_hca_vport_context(mdev, 0, port, 0,
 						   &vport_ctx);
 		if (err) {
 			mlx5_ib_err(dev, "query_hca_vport_context for port=%d failed %d\n",
@@ -3754,10 +3773,11 @@ static u32 get_core_cap_flags(struct ib_device *ibdev,
 			      struct mlx5_hca_vport_context *rep)
 {
 	struct mlx5_ib_dev *dev = to_dev(ibdev);
+	struct mlx5_core_dev *mdev = mlx5r_primary_mdev(dev);
 	enum rdma_link_layer ll = mlx5_ib_port_link_layer(ibdev, 1);
-	u8 l3_type_cap = MLX5_CAP_ROCE(dev->mdev, l3_type);
-	u8 roce_version_cap = MLX5_CAP_ROCE(dev->mdev, roce_version);
-	bool raw_support = !mlx5_core_mp_enabled(dev->mdev);
+	u8 l3_type_cap = MLX5_CAP_ROCE(mdev, l3_type);
+	u8 roce_version_cap = MLX5_CAP_ROCE(mdev, roce_version);
+	bool raw_support = !mlx5_core_mp_enabled(mdev);
 	u32 ret = 0;
 
 	if (rep->grh_required)
@@ -3805,11 +3825,12 @@ static int mlx5_port_immutable(struct ib_device *ibdev, u32 port_num,
 		return err;
 
 	if (ll == IB_LINK_LAYER_INFINIBAND &&
-	    MLX5_CAP_GEN(dev->mdev, ib_virt)) {
+	    MLX5_CAP_GEN(mlx5r_primary_mdev(dev), ib_virt)) {
 		if (ibdev->type == RDMA_DEVICE_TYPE_SMI)
 			port_num = smi_to_native_portnum(dev, port_num);
 
-		err = mlx5_query_hca_vport_context(dev->mdev, 0, port_num, 0,
+		err = mlx5_query_hca_vport_context(mlx5r_primary_mdev(dev), 0,
+						   port_num, 0,
 						   &rep);
 		if (err)
 			return err;
@@ -3818,7 +3839,7 @@ static int mlx5_port_immutable(struct ib_device *ibdev, u32 port_num,
 	immutable->pkey_tbl_len = attr.pkey_tbl_len;
 	immutable->gid_tbl_len = attr.gid_tbl_len;
 	immutable->core_cap_flags = get_core_cap_flags(ibdev, &rep);
-	if (mlx5_lag_is_roce(dev->mdev))
+	if (mlx5_lag_is_roce(mlx5r_primary_mdev(dev)))
 		immutable->core_cap_flags |= RDMA_CORE_CAP_BONDING_FAILOVER;
 	immutable->max_mad_size = IB_MGMT_MAD_SIZE;
 
@@ -3848,16 +3869,17 @@ static void get_dev_fw_str(struct ib_device *ibdev, char *str)
 {
 	struct mlx5_ib_dev *dev =
 		container_of(ibdev, struct mlx5_ib_dev, ib_dev);
+	struct mlx5_core_dev *mdev = mlx5r_primary_mdev(dev);
+
 	snprintf(str, IB_FW_VERSION_NAME_MAX, "%d.%d.%04d",
-		 fw_rev_maj(dev->mdev), fw_rev_min(dev->mdev),
-		 fw_rev_sub(dev->mdev));
+		 fw_rev_maj(mdev), fw_rev_min(mdev), fw_rev_sub(mdev));
 }
 
 static int lag_event(struct notifier_block *nb, unsigned long event, void *data)
 {
 	struct mlx5_ib_dev *dev = container_of(nb, struct mlx5_ib_dev,
 					       lag_events);
-	struct mlx5_core_dev *mdev = dev->mdev;
+	struct mlx5_core_dev *mdev = mlx5r_primary_mdev(dev);
 	struct ib_device *ibdev = &dev->ib_dev;
 	struct net_device *old_ndev = NULL;
 	struct mlx5_ib_port *port;
@@ -3903,21 +3925,25 @@ out:
 
 static void mlx5e_lag_event_register(struct mlx5_ib_dev *dev)
 {
+	struct mlx5_core_dev *mdev = mlx5r_primary_mdev(dev);
+
 	dev->lag_events.notifier_call = lag_event;
-	blocking_notifier_chain_register(&dev->mdev->priv.lag_nh,
+	blocking_notifier_chain_register(&mdev->priv.lag_nh,
 					 &dev->lag_events);
 }
 
 static void mlx5e_lag_event_unregister(struct mlx5_ib_dev *dev)
 {
-	blocking_notifier_chain_unregister(&dev->mdev->priv.lag_nh,
+	struct mlx5_core_dev *mdev = mlx5r_primary_mdev(dev);
+
+	blocking_notifier_chain_unregister(&mdev->priv.lag_nh,
 					   &dev->lag_events);
 }
 
 static int mlx5_eth_lag_init(struct mlx5_ib_dev *dev)
 {
 	struct mlx5_flow_table_attr ft_attr = {};
-	struct mlx5_core_dev *mdev = dev->mdev;
+	struct mlx5_core_dev *mdev = mlx5r_primary_mdev(dev);
 	struct mlx5_flow_namespace *ns;
 	int err;
 
@@ -3949,7 +3975,7 @@ err_destroy_vport_lag:
 
 static void mlx5_eth_lag_cleanup(struct mlx5_ib_dev *dev)
 {
-	struct mlx5_core_dev *mdev = dev->mdev;
+	struct mlx5_core_dev *mdev = mlx5r_primary_mdev(dev);
 
 	if (dev->lag_active) {
 		dev->lag_active = false;
@@ -4008,15 +4034,17 @@ static void mlx5_mdev_netdev_track(struct mlx5_ib_dev *dev, u32 port_num)
 	struct mlx5_roce *roce = &dev->port[port_num].roce;
 
 	roce->mdev_nb.notifier_call = mlx5e_mdev_notifier_event;
-	mlx5_blocking_notifier_register(dev->mdev, &roce->mdev_nb);
-	mlx5_core_uplink_netdev_event_replay(dev->mdev);
+	mlx5_blocking_notifier_register(mlx5r_primary_mdev(dev),
+					&roce->mdev_nb);
+	mlx5_core_uplink_netdev_event_replay(mlx5r_primary_mdev(dev));
 }
 
 static void mlx5_mdev_netdev_untrack(struct mlx5_ib_dev *dev, u32 port_num)
 {
 	struct mlx5_roce *roce = &dev->port[port_num].roce;
 
-	mlx5_blocking_notifier_unregister(dev->mdev, &roce->mdev_nb);
+	mlx5_blocking_notifier_unregister(mlx5r_primary_mdev(dev),
+					  &roce->mdev_nb);
 	mlx5_netdev_notifier_unregister(roce);
 }
 
@@ -4025,7 +4053,7 @@ static int mlx5_enable_eth(struct mlx5_ib_dev *dev)
 	int err;
 
 	if (!dev->is_rep && dev->profile != &raw_eth_profile) {
-		err = mlx5_nic_vport_enable_roce(dev->mdev);
+		err = mlx5_nic_vport_enable_roce(mlx5r_primary_mdev(dev));
 		if (err)
 			return err;
 	}
@@ -4038,7 +4066,7 @@ static int mlx5_enable_eth(struct mlx5_ib_dev *dev)
 
 err_disable_roce:
 	if (!dev->is_rep && dev->profile != &raw_eth_profile)
-		mlx5_nic_vport_disable_roce(dev->mdev);
+		mlx5_nic_vport_disable_roce(mlx5r_primary_mdev(dev));
 
 	return err;
 }
@@ -4047,7 +4075,7 @@ static void mlx5_disable_eth(struct mlx5_ib_dev *dev)
 {
 	mlx5_eth_lag_cleanup(dev);
 	if (!dev->is_rep && dev->profile != &raw_eth_profile)
-		mlx5_nic_vport_disable_roce(dev->mdev);
+		mlx5_nic_vport_disable_roce(mlx5r_primary_mdev(dev));
 }
 
 static int mlx5_ib_rn_get_params(struct ib_device *device, u32 port_num,
@@ -4057,7 +4085,8 @@ static int mlx5_ib_rn_get_params(struct ib_device *device, u32 port_num,
 	if (type != RDMA_NETDEV_IPOIB)
 		return -EOPNOTSUPP;
 
-	return mlx5_rdma_rn_get_params(to_dev(device)->mdev, device, params);
+	return mlx5_rdma_rn_get_params(mlx5r_primary_mdev(to_dev(device)),
+				       device, params);
 }
 
 static ssize_t delay_drop_timeout_read(struct file *filp, char __user *buf,
@@ -4110,9 +4139,10 @@ static void mlx5_ib_unbind_slave_port(struct mlx5_ib_dev *ibdev,
 
 	lockdep_assert_held(&mlx5_ib_multiport_mutex);
 
-	mlx5_ib_disable_lb_mp(ibdev->mdev, mpi->mdev, &ibdev->lb);
+	mlx5_ib_disable_lb_mp(mlx5r_primary_mdev(ibdev), mpi->mdev,
+			      &ibdev->lb);
 
-	mlx5_core_mp_event_replay(ibdev->mdev,
+	mlx5_core_mp_event_replay(mlx5r_primary_mdev(ibdev),
 				  MLX5_DRIVER_EVENT_AFFILIATION_REMOVED,
 				  NULL);
 	mlx5_core_mp_event_replay(mpi->mdev,
@@ -4188,7 +4218,8 @@ static bool mlx5_ib_bind_slave_port(struct mlx5_ib_dev *ibdev,
 	mpi->mdev_events.notifier_call = NULL;
 	spin_unlock(&ibdev->port[port_num].mp.mpi_lock);
 
-	err = mlx5_nic_vport_affiliate_multiport(ibdev->mdev, mpi->mdev);
+	err = mlx5_nic_vport_affiliate_multiport(mlx5r_primary_mdev(ibdev),
+						 mpi->mdev);
 	if (err)
 		goto unbind;
 
@@ -4203,11 +4234,12 @@ static bool mlx5_ib_bind_slave_port(struct mlx5_ib_dev *ibdev,
 	mlx5_core_mp_event_replay(mpi->mdev,
 				  MLX5_DRIVER_EVENT_AFFILIATION_DONE,
 				  &key);
-	mlx5_core_mp_event_replay(ibdev->mdev,
+	mlx5_core_mp_event_replay(mlx5r_primary_mdev(ibdev),
 				  MLX5_DRIVER_EVENT_AFFILIATION_DONE,
 				  &key);
 
-	err = mlx5_ib_enable_lb_mp(ibdev->mdev, mpi->mdev, &ibdev->lb);
+	err = mlx5_ib_enable_lb_mp(mlx5r_primary_mdev(ibdev), mpi->mdev,
+				   &ibdev->lb);
 	if (err)
 		goto unbind;
 
@@ -4271,22 +4303,23 @@ static int mlx5_ib_data_direct_init(struct mlx5_ib_dev *dev)
 
 static int mlx5_ib_init_multiport_master(struct mlx5_ib_dev *dev)
 {
-	u32 port_num = mlx5_core_native_port_num(dev->mdev) - 1;
+	struct mlx5_core_dev *mdev = mlx5r_primary_mdev(dev);
+	u32 port_num = mlx5_core_native_port_num(mdev) - 1;
 	enum rdma_link_layer ll = mlx5_ib_port_link_layer(&dev->ib_dev,
 							  port_num + 1);
 	struct mlx5_ib_multiport_info *mpi;
 	int err;
 	u32 i;
 
-	if (!mlx5_core_is_mp_master(dev->mdev) || ll != IB_LINK_LAYER_ETHERNET)
+	if (!mlx5_core_is_mp_master(mdev) || ll != IB_LINK_LAYER_ETHERNET)
 		return 0;
 
-	err = mlx5_query_nic_vport_system_image_guid(dev->mdev,
+	err = mlx5_query_nic_vport_system_image_guid(mdev,
 						     &dev->sys_image_guid);
 	if (err)
 		return err;
 
-	err = mlx5_nic_vport_enable_roce(dev->mdev);
+	err = mlx5_nic_vport_enable_roce(mdev);
 	if (err)
 		return err;
 
@@ -4299,12 +4332,12 @@ static int mlx5_ib_init_multiport_master(struct mlx5_ib_dev *dev)
 			mpi = kzalloc_obj(*mpi);
 			if (!mpi) {
 				mutex_unlock(&mlx5_ib_multiport_mutex);
-				mlx5_nic_vport_disable_roce(dev->mdev);
+				mlx5_nic_vport_disable_roce(mdev);
 				return -ENOMEM;
 			}
 
 			mpi->is_master = true;
-			mpi->mdev = dev->mdev;
+			mpi->mdev = mdev;
 			mpi->sys_image_guid = dev->sys_image_guid;
 			dev->port[i].mp.mpi = mpi;
 			mpi->ibdev = dev;
@@ -4316,7 +4349,7 @@ static int mlx5_ib_init_multiport_master(struct mlx5_ib_dev *dev)
 				    list) {
 			if (dev->sys_image_guid == mpi->sys_image_guid &&
 			    (mlx5_core_native_port_num(mpi->mdev) - 1) == i &&
-			    mlx5_core_same_coredev_type(dev->mdev, mpi->mdev)) {
+			    mlx5_core_same_coredev_type(mdev, mpi->mdev)) {
 				bound = mlx5_ib_bind_slave_port(dev, mpi);
 			}
 
@@ -4340,12 +4373,13 @@ static int mlx5_ib_init_multiport_master(struct mlx5_ib_dev *dev)
 
 static void mlx5_ib_cleanup_multiport_master(struct mlx5_ib_dev *dev)
 {
-	u32 port_num = mlx5_core_native_port_num(dev->mdev) - 1;
+	struct mlx5_core_dev *mdev = mlx5r_primary_mdev(dev);
+	u32 port_num = mlx5_core_native_port_num(mdev) - 1;
 	enum rdma_link_layer ll = mlx5_ib_port_link_layer(&dev->ib_dev,
 							  port_num + 1);
 	u32 i;
 
-	if (!mlx5_core_is_mp_master(dev->mdev) || ll != IB_LINK_LAYER_ETHERNET)
+	if (!mlx5_core_is_mp_master(mdev) || ll != IB_LINK_LAYER_ETHERNET)
 		return;
 
 	mutex_lock(&mlx5_ib_multiport_mutex);
@@ -4371,7 +4405,7 @@ static void mlx5_ib_cleanup_multiport_master(struct mlx5_ib_dev *dev)
 	mutex_unlock(&mlx5_ib_multiport_mutex);
 	flush_workqueue(mlx5_ib_event_wq);
 
-	mlx5_nic_vport_disable_roce(dev->mdev);
+	mlx5_nic_vport_disable_roce(mdev);
 }
 
 static int mmap_obj_cleanup(struct ib_uobject *uobject,
@@ -4731,7 +4765,7 @@ static void mlx5_ib_stage_init_cleanup(struct mlx5_ib_dev *dev)
 
 static int mlx5_ib_stage_init_init(struct mlx5_ib_dev *dev)
 {
-	struct mlx5_core_dev *mdev = dev->mdev;
+	struct mlx5_core_dev *mdev = mlx5r_primary_mdev(dev);
 	struct mlx5r_gvmi *gvmi;
 	int err, i;
 
@@ -4925,7 +4959,7 @@ static const struct ib_device_ops mlx5_ib_dev_xrc_ops = {
 static int mlx5_ib_init_var_region(struct mlx5_ib_dev *dev)
 {
 	struct mlx5_var_region *var_region = &dev->var_table.var_region;
-	struct mlx5_core_dev *mdev = dev->mdev;
+	struct mlx5_core_dev *mdev = mlx5r_primary_mdev(dev);
 	u8 log_doorbell_bar_size;
 	u8 log_doorbell_stride;
 	u64 bar_size;
@@ -4934,7 +4968,7 @@ static int mlx5_ib_init_var_region(struct mlx5_ib_dev *dev)
 					log_doorbell_bar_size);
 	log_doorbell_stride = MLX5_CAP_DEV_VDPA_EMULATION(mdev,
 					log_doorbell_stride);
-	var_region->hw_start_addr = dev->mdev->bar_addr +
+	var_region->hw_start_addr = mdev->bar_addr +
 				MLX5_CAP64_DEV_VDPA_EMULATION(mdev,
 					doorbell_bar_offset);
 	bar_size = (1ULL << log_doorbell_bar_size) * 4096;
@@ -4950,13 +4984,13 @@ static int mlx5_ib_init_var_region(struct mlx5_ib_dev *dev)
 static int mlx5_ib_init_tlp_var_region(struct mlx5_ib_dev *dev)
 {
 	struct mlx5_var_region *var_region = &dev->var_table.tlp_var_region;
-	struct mlx5_core_dev *mdev = dev->mdev;
+	struct mlx5_core_dev *mdev = mlx5r_primary_mdev(dev);
 	u8 log_tlp_var_stride;
 
 	log_tlp_var_stride =
 		MLX5_CAP_DEV_TLP_EMULATION(mdev, log_tlp_rsp_gw_page_stride);
 	var_region->hw_start_addr =
-		dev->mdev->bar_addr +
+		mdev->bar_addr +
 		MLX5_CAP64_DEV_TLP_EMULATION(mdev, tlp_rsp_gw_pages_bar_offset);
 
 	var_region->stride_size = (1ULL << log_tlp_var_stride) * 4096;
@@ -4971,25 +5005,27 @@ static int mlx5_ib_init_tlp_var_region(struct mlx5_ib_dev *dev)
 
 static void mlx5_ib_cleanup_ucaps(struct mlx5_ib_dev *dev)
 {
-	if (MLX5_CAP_GEN(dev->mdev, uctx_cap) & MLX5_UCTX_CAP_RDMA_CTRL)
+	if (MLX5_CAP_GEN(mlx5r_primary_mdev(dev),
+			 uctx_cap) & MLX5_UCTX_CAP_RDMA_CTRL)
 		ib_remove_ucap(RDMA_UCAP_MLX5_CTRL_LOCAL);
 
-	if (MLX5_CAP_GEN(dev->mdev, uctx_cap) &
+	if (MLX5_CAP_GEN(mlx5r_primary_mdev(dev), uctx_cap) &
 	    MLX5_UCTX_CAP_RDMA_CTRL_OTHER_VHCA)
 		ib_remove_ucap(RDMA_UCAP_MLX5_CTRL_OTHER_VHCA);
 }
 
 static int mlx5_ib_init_ucaps(struct mlx5_ib_dev *dev)
 {
+	struct mlx5_core_dev *mdev = mlx5r_primary_mdev(dev);
 	int ret;
 
-	if (MLX5_CAP_GEN(dev->mdev, uctx_cap) & MLX5_UCTX_CAP_RDMA_CTRL) {
+	if (MLX5_CAP_GEN(mdev, uctx_cap) & MLX5_UCTX_CAP_RDMA_CTRL) {
 		ret = ib_create_ucap(RDMA_UCAP_MLX5_CTRL_LOCAL);
 		if (ret)
 			return ret;
 	}
 
-	if (MLX5_CAP_GEN(dev->mdev, uctx_cap) &
+	if (MLX5_CAP_GEN(mdev, uctx_cap) &
 	    MLX5_UCTX_CAP_RDMA_CTRL_OTHER_VHCA) {
 		ret = ib_create_ucap(RDMA_UCAP_MLX5_CTRL_OTHER_VHCA);
 		if (ret)
@@ -4999,7 +5035,7 @@ static int mlx5_ib_init_ucaps(struct mlx5_ib_dev *dev)
 	return 0;
 
 remove_local:
-	if (MLX5_CAP_GEN(dev->mdev, uctx_cap) & MLX5_UCTX_CAP_RDMA_CTRL)
+	if (MLX5_CAP_GEN(mdev, uctx_cap) & MLX5_UCTX_CAP_RDMA_CTRL)
 		ib_remove_ucap(RDMA_UCAP_MLX5_CTRL_LOCAL);
 	return ret;
 }
@@ -5012,14 +5048,15 @@ static void mlx5_ib_cleanup_var_table(struct mlx5_ib_dev *dev)
 
 static void mlx5_ib_stage_caps_cleanup(struct mlx5_ib_dev *dev)
 {
-	if (MLX5_CAP_GEN_2_64(dev->mdev, general_obj_types_127_64) &
+	if (MLX5_CAP_GEN_2_64(mlx5r_primary_mdev(dev),
+			      general_obj_types_127_64) &
 	    MLX5_HCA_CAP_2_GENERAL_OBJECT_TYPES_RDMA_CTRL)
 		mlx5_ib_cleanup_ucaps(dev);
 }
 
 static int mlx5_ib_stage_caps_init(struct mlx5_ib_dev *dev)
 {
-	struct mlx5_core_dev *mdev = dev->mdev;
+	struct mlx5_core_dev *mdev = mlx5r_primary_mdev(dev);
 	int err;
 
 	if (MLX5_CAP_GEN(mdev, ipoib_enhanced_offloads) &&
@@ -5036,7 +5073,7 @@ static int mlx5_ib_stage_caps_init(struct mlx5_ib_dev *dev)
 		ib_set_device_ops(&dev->ib_dev, &mlx5_ib_dev_mw_ops);
 
 	if (MLX5_CAP_DEV_MEM(mdev, memic) ||
-	    MLX5_CAP_GEN_64(dev->mdev, general_obj_types) &
+	    MLX5_CAP_GEN_64(mdev, general_obj_types) &
 	    MLX5_GENERAL_OBJ_TYPES_CAP_SW_ICM)
 		ib_set_device_ops(&dev->ib_dev, &mlx5_ib_dev_dm_ops);
 
@@ -5052,7 +5089,7 @@ static int mlx5_ib_stage_caps_init(struct mlx5_ib_dev *dev)
 	if (err)
 		return err;
 
-	if (MLX5_CAP_GEN_2_64(dev->mdev, general_obj_types_127_64) &
+	if (MLX5_CAP_GEN_2_64(mdev, general_obj_types_127_64) &
 	    MLX5_HCA_CAP_2_GENERAL_OBJECT_TYPES_RDMA_CTRL) {
 		err = mlx5_ib_init_ucaps(dev);
 		if (err)
@@ -5060,7 +5097,7 @@ static int mlx5_ib_stage_caps_init(struct mlx5_ib_dev *dev)
 	}
 
 	dev->ib_dev.use_cq_dim = true;
-	dev->ib_dev.adversarial_mode = mlx5_is_adversarial(dev->mdev);
+	dev->ib_dev.adversarial_mode = mlx5_is_adversarial(mdev);
 
 	return 0;
 }
@@ -5072,7 +5109,7 @@ static void mlx5_ib_stage_xrc_memic_var_cleanup(struct mlx5_ib_dev *dev)
 
 static int mlx5_ib_stage_xrc_memic_var_init(struct mlx5_ib_dev *dev)
 {
-	struct mlx5_core_dev *mdev = dev->mdev;
+	struct mlx5_core_dev *mdev = mlx5r_primary_mdev(dev);
 	int err;
 
 	if (MLX5_CAP_GEN(mdev, xrc)) {
@@ -5138,7 +5175,7 @@ static const struct ib_device_ops mlx5_ib_dev_common_roce_ops = {
 
 static int mlx5_ib_roce_init(struct mlx5_ib_dev *dev)
 {
-	struct mlx5_core_dev *mdev = dev->mdev;
+	struct mlx5_core_dev *mdev = mlx5r_primary_mdev(dev);
 	enum rdma_link_layer ll;
 	int port_type_cap;
 	u32 port_num = 0;
@@ -5150,7 +5187,7 @@ static int mlx5_ib_roce_init(struct mlx5_ib_dev *dev)
 	if (ll == IB_LINK_LAYER_ETHERNET) {
 		ib_set_device_ops(&dev->ib_dev, &mlx5_ib_dev_common_roce_ops);
 
-		port_num = mlx5_core_native_port_num(dev->mdev) - 1;
+		port_num = mlx5_core_native_port_num(mdev) - 1;
 
 		/* Register only for native ports */
 		mlx5_mdev_netdev_track(dev, port_num);
@@ -5168,7 +5205,7 @@ cleanup:
 
 static void mlx5_ib_roce_cleanup(struct mlx5_ib_dev *dev)
 {
-	struct mlx5_core_dev *mdev = dev->mdev;
+	struct mlx5_core_dev *mdev = mlx5r_primary_mdev(dev);
 	enum rdma_link_layer ll;
 	int port_type_cap;
 	u32 port_num;
@@ -5179,22 +5216,26 @@ static void mlx5_ib_roce_cleanup(struct mlx5_ib_dev *dev)
 	if (ll == IB_LINK_LAYER_ETHERNET) {
 		mlx5_disable_eth(dev);
 
-		port_num = mlx5_core_native_port_num(dev->mdev) - 1;
+		port_num = mlx5_core_native_port_num(mdev) - 1;
 		mlx5_mdev_netdev_untrack(dev, port_num);
 	}
 }
 
 static int mlx5_ib_stage_cong_debugfs_init(struct mlx5_ib_dev *dev)
 {
+	struct mlx5_core_dev *mdev = mlx5r_primary_mdev(dev);
+
 	mlx5_ib_init_cong_debugfs(dev,
-				  mlx5_core_native_port_num(dev->mdev) - 1);
+				  mlx5_core_native_port_num(mdev) - 1);
 	return 0;
 }
 
 static void mlx5_ib_stage_cong_debugfs_cleanup(struct mlx5_ib_dev *dev)
 {
+	struct mlx5_core_dev *mdev = mlx5r_primary_mdev(dev);
+
 	mlx5_ib_cleanup_cong_debugfs(dev,
-				     mlx5_core_native_port_num(dev->mdev) - 1);
+				     mlx5_core_native_port_num(mdev) - 1);
 }
 
 static void mlx5r_gvmi_bfreg_cleanup(struct mlx5r_gvmi *gvmi)
@@ -5257,11 +5298,12 @@ static int mlx5_ib_stage_ib_reg_init(struct mlx5_ib_dev *dev)
 	if (dev->sub_dev_name) {
 		name = dev->sub_dev_name;
 		ib_mark_name_assigned_by_user(&dev->ib_dev);
-	} else if (!mlx5_lag_is_active(dev->mdev))
+	} else if (!mlx5_lag_is_active(mlx5r_primary_mdev(dev)))
 		name = "mlx5_%d";
 	else
 		name = "mlx5_bond_%d";
-	return ib_register_device(&dev->ib_dev, name, &dev->mdev->pdev->dev);
+	return ib_register_device(&dev->ib_dev, name,
+				  &mlx5r_primary_mdev(dev)->pdev->dev);
 }
 
 static void mlx5_ib_stage_pre_ib_reg_umr_cleanup(struct mlx5_ib_dev *dev)
@@ -5355,7 +5397,8 @@ static int mlx5_ib_stage_delay_drop_init(struct mlx5_ib_dev *dev)
 	if (!mlx5_debugfs_root)
 		return 0;
 
-	root = debugfs_create_dir("delay_drop", mlx5_debugfs_get_dev_root(dev->mdev));
+	root = mlx5_debugfs_get_dev_root(mlx5r_primary_mdev(dev));
+	root = debugfs_create_dir("delay_drop", root);
 	dev->delay_drop.dir_debugfs = root;
 
 	debugfs_create_atomic_t("num_timeout_events", 0400, root,
@@ -5395,15 +5438,20 @@ static int mlx5_ib_stage_dev_notifier_init(struct mlx5_ib_dev *dev)
 		INIT_WORK(&dev->port_res[port].pkey_change_work,
 			  pkey_change_handler);
 
+	/*
+	 * RoCE port changes are handled through the netdev, and the delay drop
+	 * events of the other core devices have their own notifiers, so the
+	 * events of the primary are enough.
+	 */
 	dev->mdev_events.notifier_call = mlx5_ib_event;
-	mlx5_notifier_register(dev->mdev, &dev->mdev_events);
+	mlx5_notifier_register(mlx5r_primary_mdev(dev), &dev->mdev_events);
 
 	return 0;
 }
 
 static void mlx5_ib_stage_dev_notifier_cleanup(struct mlx5_ib_dev *dev)
 {
-	mlx5_notifier_unregister(dev->mdev, &dev->mdev_events);
+	mlx5_notifier_unregister(mlx5r_primary_mdev(dev), &dev->mdev_events);
 	flush_workqueue(mlx5_ib_event_wq);
 }
 
@@ -5771,21 +5819,21 @@ static struct ib_device *mlx5_ib_add_sub_dev(struct ib_device *parent,
 					     const char *name)
 {
 	struct mlx5_ib_dev *mparent = to_dev(parent), *mplane;
+	struct mlx5_core_dev *mdev = mlx5r_primary_mdev(mparent);
 	enum rdma_link_layer ll;
 	int ret;
 
 	if (mparent->smi_dev)
 		return ERR_PTR(-EEXIST);
 
-	ll = mlx5_port_type_cap_to_rdma_ll(MLX5_CAP_GEN(mparent->mdev,
-							port_type));
+	ll = mlx5_port_type_cap_to_rdma_ll(MLX5_CAP_GEN(mdev, port_type));
 	if (type != RDMA_DEVICE_TYPE_SMI || !mparent->num_plane ||
 	    ll != IB_LINK_LAYER_INFINIBAND ||
-	    !MLX5_CAP_GEN_2(mparent->mdev, multiplane_qp_ud))
+	    !MLX5_CAP_GEN_2(mdev, multiplane_qp_ud))
 		return ERR_PTR(-EOPNOTSUPP);
 
 	mplane = ib_alloc_device_with_net(mlx5_ib_dev, ib_dev,
-					  mlx5_core_net(mparent->mdev));
+					  mlx5_core_net(mdev));
 	if (!mplane)
 		return ERR_PTR(-ENOMEM);
 
@@ -5797,8 +5845,7 @@ static struct ib_device *mlx5_ib_add_sub_dev(struct ib_device *parent,
 	}
 
 	mplane->ib_dev.type = type;
-	mplane->mdev = mparent->mdev;
-	mlx5r_init_single_gvmi(mplane, mlx5r_primary_mdev(mparent));
+	mlx5r_init_single_gvmi(mplane, mdev);
 	mplane->num_ports = mparent->num_plane;
 	mplane->sub_dev_name = name;
 	mplane->ib_dev.phys_port_cnt = mplane->num_ports;
@@ -5850,7 +5897,8 @@ static int mlx5r_mp_probe(struct auxiliary_device *adev,
 	mutex_lock(&mlx5_ib_multiport_mutex);
 	list_for_each_entry(dev, &mlx5_ib_dev_list, ib_dev_list) {
 		if (dev->sys_image_guid == mpi->sys_image_guid &&
-		    mlx5_core_same_coredev_type(dev->mdev, mpi->mdev))
+		    mlx5_core_same_coredev_type(mlx5r_primary_mdev(dev),
+						mpi->mdev))
 			bound = mlx5_ib_bind_slave_port(dev, mpi);
 
 		if (bound) {
@@ -5917,7 +5965,6 @@ static int mlx5r_probe(struct auxiliary_device *adev,
 		goto fail;
 	}
 
-	dev->mdev = mdev;
 	mlx5r_init_single_gvmi(dev, mdev);
 	dev->num_ports = num_ports;
 	dev->ib_dev.phys_port_cnt = num_ports;

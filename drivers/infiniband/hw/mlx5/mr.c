@@ -328,24 +328,24 @@ static int mlx5r_build_frmr_key(struct ib_device *device,
 				const struct ib_frmr_key *in,
 				struct ib_frmr_key *out)
 {
-	struct mlx5_ib_dev *dev = to_dev(device);
+	struct mlx5_core_dev *mdev = mlx5r_primary_mdev(to_dev(device));
 	int err;
 
 	/* check HW capabilities of users requested frmr key */
-	if ((in->ats && !MLX5_CAP_GEN(dev->mdev, ats)) ||
-	    ilog2(in->num_dma_blocks) > mkey_max_umr_order(dev->mdev))
+	if ((in->ats && !MLX5_CAP_GEN(mdev, ats)) ||
+	    ilog2(in->num_dma_blocks) > mkey_max_umr_order(mdev))
 		return -EOPNOTSUPP;
 
 	if (in->vendor_key & ~MLX5_FRMR_POOLS_KEY_VENDOR_KEY_SUPPORTED)
 		return -EOPNOTSUPP;
 
-	err = validate_ordering_access(dev->mdev, in->access_flags);
+	err = validate_ordering_access(mdev, in->access_flags);
 	if (err)
 		return err;
 
 	out->ats = in->ats;
 	out->access_flags =
-		mlx5r_umr_get_unchangeable_access_flags(dev->mdev, in->access_flags);
+		mlx5r_umr_get_unchangeable_access_flags(mdev, in->access_flags);
 	out->vendor_key = in->vendor_key;
 	out->num_dma_blocks = in->num_dma_blocks;
 
@@ -729,7 +729,7 @@ struct ib_mr *mlx5_ib_reg_dm_mr(struct ib_pd *pd, struct ib_dm *dm,
 				struct uverbs_attr_bundle *attrs)
 {
 	struct mlx5_ib_dm *mdm = to_mdm(dm);
-	struct mlx5_core_dev *mdev = to_dev(dm->device)->mdev;
+	struct mlx5_core_dev *mdev = mlx5r_primary_mdev(to_dev(dm->device));
 	u64 start_addr = mdm->dev_addr + attr->offset;
 	int mode, err;
 

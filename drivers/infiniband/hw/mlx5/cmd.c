@@ -208,7 +208,7 @@ int mlx5_cmd_mad_ifc(struct mlx5_ib_dev *dev, const void *inb, void *outb,
 	data = MLX5_ADDR_OF(mad_ifc_in, in, mad);
 	memcpy(data, inb, MLX5_FLD_SZ_BYTES(mad_ifc_in, mad));
 
-	err = mlx5_cmd_exec_inout(dev->mdev, mad_ifc, in, out);
+	err = mlx5_cmd_exec_inout(mlx5r_primary_mdev(dev), mad_ifc, in, out);
 	if (err)
 		goto out;
 
