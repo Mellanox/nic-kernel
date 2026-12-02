@@ -2116,10 +2116,23 @@ mlx5e_skb_from_cqe_mpwrq_nonlinear(struct mlx5e_rq *rq, struct mlx5e_mpw_info *w
 
 		new_nr_frags = sinfo->nr_frags;
 		nr_frags_free = old_nr_frags - new_nr_frags;
-		if (unlikely(nr_frags_free))
-			truesize -= (nr_frags_free - 1) * page_size +
-				ALIGN(pg_consumed_bytes,
-				      BIT(rq->mpwqe.log_stride_sz));
+		/* Frags can be released from the head and/or the tail. Only
+		 * the original first and last frags are partial pages, check
+		 * if they are still around.
+		 */
+		if (unlikely(new_nr_frags != old_nr_frags &&
+			     xdp_buff_has_frags(&mxbuf->xdp))) {
+			u32 stride = BIT(rq->mpwqe.log_stride_sz);
+			skb_frag_t *frags = sinfo->frags;
+
+			truesize = new_nr_frags * page_size;
+			if (skb_frag_netmem(&frags[0]) == head_page->netmem)
+				truesize -= head_offset;
+			if (skb_frag_netmem(&frags[new_nr_frags - 1]) ==
+			    (frag_page - 1)->netmem)
+				truesize -= page_size -
+					    ALIGN(pg_consumed_bytes, stride);
+		}
 
 		len = mxbuf->xdp.data_end - mxbuf->xdp.data;
 
