@@ -2519,13 +2519,14 @@ void mlx5_lag_remove_mdev(struct mlx5_core_dev *dev)
 	 */
 	mlx5_ldev_remove_debugfs(dev->priv.dbg.lag_debugfs);
 	mlx5_devcom_comp_lock(dev->priv.hca_devcom_comp);
+	/* Send devcom event to notify peers that a device is being removed */
+	mlx5_devcom_locked_send_event(dev->priv.hca_devcom_comp,
+				      LAG_DEVCOM_UNPAIR, LAG_DEVCOM_UNPAIR,
+				      dev);
 	mutex_lock(&ldev->lock);
 	mlx5_ldev_remove_mdev(ldev, dev);
 	mutex_unlock(&ldev->lock);
 	mlx5_devcom_comp_unlock(dev->priv.hca_devcom_comp);
-	/* Send devcom event to notify peers that a device is being removed */
-	mlx5_devcom_send_event(dev->priv.hca_devcom_comp,
-			       LAG_DEVCOM_UNPAIR, LAG_DEVCOM_UNPAIR, dev);
 	mlx5_lag_unregister_hca_devcom_comp(dev);
 	mlx5_ldev_put(ldev);
 }
@@ -2551,15 +2552,16 @@ void mlx5_lag_add_mdev(struct mlx5_core_dev *dev)
 
 	mlx5_devcom_comp_lock(dev->priv.hca_devcom_comp);
 	err = __mlx5_lag_dev_add_mdev(dev);
-	mlx5_devcom_comp_unlock(dev->priv.hca_devcom_comp);
 
 	if (err) {
+		mlx5_devcom_comp_unlock(dev->priv.hca_devcom_comp);
 		mlx5_lag_unregister_hca_devcom_comp(dev);
 		return;
 	}
 	/* Send devcom event to notify peers that a device was added */
-	mlx5_devcom_send_event(dev->priv.hca_devcom_comp,
-			       LAG_DEVCOM_PAIR, LAG_DEVCOM_UNPAIR, dev);
+	mlx5_devcom_locked_send_event(dev->priv.hca_devcom_comp,
+				      LAG_DEVCOM_PAIR, LAG_DEVCOM_UNPAIR, dev);
+	mlx5_devcom_comp_unlock(dev->priv.hca_devcom_comp);
 	mlx5_ldev_add_debugfs(dev);
 }
 
