@@ -40,7 +40,9 @@ static int __xfrm4_output(struct net *net, struct sock *sk, struct sk_buff *skb)
 	}
 #endif
 
-	if (x->props.mode != XFRM_MODE_TUNNEL || skb_is_gso(skb))
+	if (x->props.mode != XFRM_MODE_TUNNEL ||
+	    !(x->props.extra_flags & XFRM_SA_XFLAG_INNER_FRAG) ||
+	    skb_is_gso(skb))
 		return xfrm_output(sk, skb);
 
 	/* Sockets that ignore the learned PMTU keep outer fragmentation */
