@@ -491,6 +491,7 @@ mlx5e_tc_rule_offload(struct mlx5e_priv *priv,
 		      struct mlx5_flow_attr *attr)
 {
 	struct mlx5_eswitch *esw = priv->mdev->priv.eswitch;
+	struct mlx5_flow_handle *rule;
 	int err;
 
 	if (!is_mdev_switchdev_mode(priv->mdev))
@@ -505,7 +506,13 @@ mlx5e_tc_rule_offload(struct mlx5e_priv *priv,
 			return ERR_PTR(err);
 	}
 
-	return mlx5_eswitch_add_offloaded_rule(esw, spec, attr);
+	rule = mlx5_eswitch_add_offloaded_rule(esw, spec, attr);
+	if (IS_ERR(rule) && is_flow_meter_action(attr)) {
+		mlx5e_tc_del_flow_meter(esw, attr);
+		attr->meter_attr.meter = NULL;
+	}
+
+	return rule;
 }
 
 void
