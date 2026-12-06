@@ -1100,7 +1100,10 @@ struct mlx5_ifc_e_switch_cap_bits {
 	u8         reserved_at_61[0xf];
 	u8         esw_manager_vport_number[0x10];
 
-	u8         reserved_at_80[0x780];
+	u8         netlite_esw_vports_max[0x10];
+	u8         reserved_at_90[0x10];
+
+	u8         reserved_at_a0[0x760];
 
 };
 
@@ -12924,6 +12927,7 @@ enum {
 	MLX5_PCI_PF_TYPE_EXTERNAL_HOST_PF = 0x0,
 	MLX5_PCI_PF_TYPE_SATELLITE_PF = 0x1,
 	MLX5_PCI_PF_TYPE_QUERY_PF = 0x2,
+	MLX5_PCI_PF_TYPE_NETLITE_PF = 0x3,
 };
 
 struct mlx5_ifc_network_function_params_bits {
