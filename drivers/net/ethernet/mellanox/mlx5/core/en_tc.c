@@ -5586,12 +5586,15 @@ void mlx5e_tc_reoffload_flows_work(struct work_struct *work)
 			     reoffload_flows_work);
 	struct mlx5e_tc_flow *flow, *tmp;
 
+	/* sync with concurrent FIB and neigh updates */
+	rtnl_lock();
 	mutex_lock(&rpriv->unready_flows_lock);
 	list_for_each_entry_safe(flow, tmp, &rpriv->unready_flows, unready) {
 		if (!mlx5e_tc_add_fdb_flow(flow->priv, flow, NULL))
 			unready_flow_del(flow);
 	}
 	mutex_unlock(&rpriv->unready_flows_lock);
+	rtnl_unlock();
 }
 
 static int mlx5e_setup_tc_cls_flower(struct mlx5e_priv *priv,
