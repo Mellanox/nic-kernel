@@ -483,6 +483,8 @@ mlx5e_tc_del_flow_meter(struct mlx5_eswitch *esw, struct mlx5_flow_attr *attr)
 {
 	mlx5e_post_meter_cleanup(esw, attr->meter_attr.post_meter);
 	mlx5e_tc_meter_put(attr->meter_attr.meter);
+	attr->meter_attr.meter = NULL;
+	attr->meter_attr.post_meter = NULL;
 }
 
 struct mlx5_flow_handle *
@@ -491,6 +493,7 @@ mlx5e_tc_rule_offload(struct mlx5e_priv *priv,
 		      struct mlx5_flow_attr *attr)
 {
 	struct mlx5_eswitch *esw = priv->mdev->priv.eswitch;
+	struct mlx5_flow_handle *rule;
 	int err;
 
 	if (!is_mdev_switchdev_mode(priv->mdev))
@@ -505,7 +508,11 @@ mlx5e_tc_rule_offload(struct mlx5e_priv *priv,
 			return ERR_PTR(err);
 	}
 
-	return mlx5_eswitch_add_offloaded_rule(esw, spec, attr);
+	rule = mlx5_eswitch_add_offloaded_rule(esw, spec, attr);
+	if (IS_ERR(rule) && attr->meter_attr.meter)
+		mlx5e_tc_del_flow_meter(esw, attr);
+
+	return rule;
 }
 
 void
