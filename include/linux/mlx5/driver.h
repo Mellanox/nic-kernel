@@ -1384,15 +1384,20 @@ static inline bool mlx5e_is_macsec_device(const struct mlx5_core_dev *mdev)
 
 #define NIC_RDMA_BOTH_DIRS_CAPS (MLX5_FT_NIC_RX_2_NIC_RX_RDMA | MLX5_FT_NIC_TX_RDMA_2_NIC_TX)
 
-static inline bool mlx5_is_macsec_roce_supported(struct mlx5_core_dev *mdev)
+static inline bool mlx5_is_macsec_roce_capable(struct mlx5_core_dev *mdev)
 {
 	if (((MLX5_CAP_GEN_2(mdev, flow_table_type_2_type) &
 	     NIC_RDMA_BOTH_DIRS_CAPS) != NIC_RDMA_BOTH_DIRS_CAPS) ||
 	     !MLX5_CAP_FLOWTABLE_RDMA_TX(mdev, max_modify_header_actions) ||
-	     !mlx5e_is_macsec_device(mdev) || !mdev->macsec_fs)
+	     !mlx5e_is_macsec_device(mdev))
 		return false;
 
 	return true;
+}
+
+static inline bool mlx5_is_macsec_roce_supported(struct mlx5_core_dev *mdev)
+{
+	return mlx5_is_macsec_roce_capable(mdev) && mdev->macsec_fs;
 }
 #endif
 
