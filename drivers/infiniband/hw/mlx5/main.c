@@ -2937,8 +2937,13 @@ static ssize_t fw_pages_show(struct device *device,
 {
 	struct mlx5_ib_dev *dev =
 		rdma_device_to_drv_device(device, struct mlx5_ib_dev, ib_dev);
+	struct mlx5r_gvmi *gvmi;
+	int pages = 0, i;
 
-	return sysfs_emit(buf, "%d\n", dev->mdev->priv.fw_pages);
+	mlx5r_for_each_gvmi(dev, gvmi, i)
+		pages += gvmi->mdev->priv.fw_pages;
+
+	return sysfs_emit(buf, "%d\n", pages);
 }
 static DEVICE_ATTR_RO(fw_pages);
 
@@ -2947,8 +2952,13 @@ static ssize_t reg_pages_show(struct device *device,
 {
 	struct mlx5_ib_dev *dev =
 		rdma_device_to_drv_device(device, struct mlx5_ib_dev, ib_dev);
+	struct mlx5r_gvmi *gvmi;
+	int pages = 0, i;
 
-	return sysfs_emit(buf, "%d\n", atomic_read(&dev->mdev->priv.reg_pages));
+	mlx5r_for_each_gvmi(dev, gvmi, i)
+		pages += atomic_read(&gvmi->mdev->priv.reg_pages);
+
+	return sysfs_emit(buf, "%d\n", pages);
 }
 static DEVICE_ATTR_RO(reg_pages);
 
