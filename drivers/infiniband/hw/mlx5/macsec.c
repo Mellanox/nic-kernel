@@ -148,7 +148,7 @@ static int macsec_event(struct notifier_block *nb, unsigned long event, void *da
 
 void mlx5r_macsec_event_register(struct mlx5_ib_dev *dev)
 {
-	if (!mlx5_is_macsec_roce_supported(dev->mdev)) {
+	if (!mlx5_is_macsec_roce_capable(dev->mdev)) {
 		mlx5_ib_dbg(dev, "RoCE MACsec not supported due to capabilities\n");
 		return;
 	}
@@ -160,7 +160,7 @@ void mlx5r_macsec_event_register(struct mlx5_ib_dev *dev)
 
 void mlx5r_macsec_event_unregister(struct mlx5_ib_dev *dev)
 {
-	if (!mlx5_is_macsec_roce_supported(dev->mdev)) {
+	if (!mlx5_is_macsec_roce_capable(dev->mdev)) {
 		mlx5_ib_dbg(dev, "RoCE MACsec not supported due to capabilities\n");
 		return;
 	}
@@ -173,7 +173,7 @@ int mlx5r_macsec_init_gids_and_devlist(struct mlx5_ib_dev *dev)
 {
 	int i, j, max_gids;
 
-	if (!mlx5_is_macsec_roce_supported(dev->mdev)) {
+	if (!mlx5_is_macsec_roce_capable(dev->mdev)) {
 		mlx5_ib_dbg(dev, "RoCE MACsec not supported due to capabilities\n");
 		return 0;
 	}
@@ -205,8 +205,8 @@ void mlx5r_macsec_dealloc_gids(struct mlx5_ib_dev *dev)
 {
 	int i;
 
-	if (!mlx5_is_macsec_roce_supported(dev->mdev))
-		mlx5_ib_dbg(dev, "RoCE MACsec not supported due to capabilities\n");
+	if (!mlx5_is_macsec_roce_capable(dev->mdev))
+		return;
 
 	for (i = 0; i < dev->num_ports; i++)
 		kfree(dev->port[i].reserved_gids);
@@ -309,7 +309,7 @@ void mlx5r_del_gid_macsec_operations(const struct ib_gid_attr *attr)
 	if (attr->gid_type != IB_GID_TYPE_ROCE_UDP_ENCAP)
 		return;
 
-	if (!mlx5_is_macsec_roce_supported(dev->mdev)) {
+	if (!mlx5_is_macsec_roce_capable(dev->mdev)) {
 		mlx5_ib_dbg(dev, "RoCE MACsec not supported due to capabilities\n");
 		return;
 	}
