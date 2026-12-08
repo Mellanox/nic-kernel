@@ -171,14 +171,19 @@ static u32 mlx5_lag_dev_group_id(struct mlx5_core_dev *dev)
 bool mlx5_lag_has_sd_group(struct mlx5_lag *ldev)
 {
 	struct lag_fn *fn;
-	int i;
+	bool res = false;
+	unsigned long i;
 
-	mlx5_ldev_for_each(i, 0, ldev) {
-		fn = mlx5_lag_fn(ldev, i);
-		if (fn->group_id)
-			return true;
+	rcu_read_lock();
+	mlx5_lag_for_each_fn(fn, i, ldev, MLX5_LAG_FILTER_PORTS) {
+		if (mlx5_lag_fn_group_id(fn)) {
+			res = true;
+			break;
+		}
 	}
-	return false;
+	rcu_read_unlock();
+
+	return res;
 }
 
 bool mlx5_lag_is_sw_managed(struct mlx5_core_dev *dev)
@@ -495,6 +500,9 @@ int mlx5_lag_get_dev_index_by_seq(struct mlx5_lag *ldev, int seq)
  * - SD group exists but shared FDB not active: iterate all devices
  * - Virt LAG: iterate all devices, since its members are not marked as
  *   ports, as they do not represent a physical port
+ * - A port which isn't part of an SD group, while a LAG is active and the
+ *   ldev has an SD group: the LAG spans the SD secondaries as well,
+ *   iterate all devices
  * - Otherwise: iterate ports only
  */
 static u32 mlx5_lag_fn_filter(struct mlx5_lag *ldev, struct lag_fn *fn)
@@ -502,6 +510,8 @@ static u32 mlx5_lag_fn_filter(struct mlx5_lag *ldev, struct lag_fn *fn)
 	if (fn && fn->sd_fdb_active)
 		return mlx5_lag_fn_group_id(fn);
 	if (fn && (mlx5_lag_fn_group_id(fn) || ldev->virt_lag))
+		return MLX5_LAG_FILTER_ALL;
+	if (fn && __mlx5_lag_is_active(ldev) && mlx5_lag_has_sd_group(ldev))
 		return MLX5_LAG_FILTER_ALL;
 	return MLX5_LAG_FILTER_PORTS;
 }
