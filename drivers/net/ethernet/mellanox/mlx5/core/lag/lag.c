@@ -2383,6 +2383,7 @@ int mlx5_ldev_add_mdev(struct mlx5_lag *ldev,
 		       struct mlx5_core_dev *dev,
 		       u32 group_id)
 {
+	struct xa_limit limit = XA_LIMIT(0, U8_MAX - 1);
 	struct lag_fn *fn;
 	bool is_port;
 	int err;
@@ -2391,11 +2392,17 @@ int mlx5_ldev_add_mdev(struct mlx5_lag *ldev,
 	if (!fn)
 		return -ENOMEM;
 
+	/* Per-port LAG state is indexed by the port's function index, which
+	 * has to be below ldev->ports. SD secondaries are not LAG ports, keep
+	 * them out of that range.
+	 */
+	if (group_id)
+		limit.min = ldev->ports;
+
 	/* xa_alloc() sets fn->idx before an RCU walker can see fn. */
 	fn->dev = dev;
 	fn->group_id = group_id;
-	err = xa_alloc(&ldev->fns, &fn->idx, fn, XA_LIMIT(0, U8_MAX - 1),
-		       GFP_KERNEL);
+	err = xa_alloc(&ldev->fns, &fn->idx, fn, limit, GFP_KERNEL);
 	if (err) {
 		kfree(fn);
 		return err;
