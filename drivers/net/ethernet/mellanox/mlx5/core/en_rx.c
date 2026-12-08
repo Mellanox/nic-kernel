@@ -761,7 +761,7 @@ void mlx5e_mpwqe_dealloc_linear_page(struct mlx5e_rq *rq)
 INDIRECT_CALLABLE_SCOPE bool mlx5e_post_rx_wqes(struct mlx5e_rq *rq, int budget)
 {
 	struct mlx5_wq_cyc *wq = &rq->wqe.wq;
-	int wqe_bulk, count;
+	int wqe_bulk, max_bulk, count;
 	bool busy = false;
 	u16 head;
 
@@ -776,6 +776,19 @@ INDIRECT_CALLABLE_SCOPE bool mlx5e_post_rx_wqes(struct mlx5e_rq *rq, int budget)
 
 	wqe_bulk = mlx5_wq_cyc_missing(wq);
 	head = mlx5_wq_cyc_get_head(wq);
+
+	/* A poll completes at most budget WQEs, so posting that many on top
+	 * of a minimal bulk keeps up with the traffic. The next polls post
+	 * the rest of a larger refill, like the first fill of the RQ: ask
+	 * for one. Don't leave them less than a minimal bulk.
+	 * An XSK RQ is not limited: its frames come from the Fill Ring,
+	 * already DMA mapped.
+	 */
+	max_bulk = budget + rq->wqe.info.wqe_bulk;
+	if (!rq->xsk_pool && wqe_bulk >= max_bulk + rq->wqe.info.wqe_bulk) {
+		wqe_bulk = max_bulk;
+		busy = true;
+	}
 
 	/* Don't allow any newly allocated WQEs to share the same page with old
 	 * WQEs that aren't completed yet. Stop earlier.
