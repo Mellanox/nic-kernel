@@ -106,7 +106,8 @@ static bool mlx5e_channel_force_irq(struct mlx5e_channel *c)
 	return forced;
 }
 
-static bool mlx5e_napi_xsk_post(struct mlx5e_xdpsq *xsksq, struct mlx5e_rq *xskrq)
+static bool mlx5e_napi_xsk_post(struct mlx5e_xdpsq *xsksq,
+				struct mlx5e_rq *xskrq, int budget)
 {
 	bool need_wakeup = xsk_uses_need_wakeup(xskrq->xsk_pool);
 	bool busy_xsk = false, xsk_rx_alloc_err;
@@ -130,7 +131,7 @@ static bool mlx5e_napi_xsk_post(struct mlx5e_xdpsq *xsksq, struct mlx5e_rq *xskr
 	xsk_rx_alloc_err = INDIRECT_CALL_2(xskrq->post_wqes,
 					   mlx5e_post_rx_mpwqes,
 					   mlx5e_post_rx_wqes,
-					   xskrq);
+					   xskrq, budget);
 	/* Ask for wakeup if WQ is not full after refill. */
 	if (!need_wakeup)
 		busy_xsk |= xsk_rx_alloc_err;
@@ -217,14 +218,14 @@ int mlx5e_napi_poll(struct napi_struct *napi, int budget)
 
 		if (xsk_open) {
 			busy |= mlx5e_poll_xdpsq_cq(&xsksq->cq);
-			busy |= mlx5e_napi_xsk_post(xsksq, xskrq);
+			busy |= mlx5e_napi_xsk_post(xsksq, xskrq, budget);
 		}
 	}
 
 	busy |= INDIRECT_CALL_2(rq->post_wqes,
 				mlx5e_post_rx_mpwqes,
 				mlx5e_post_rx_wqes,
-				rq);
+				rq, budget);
 
 	if (busy) {
 		if (likely(mlx5e_channel_no_affinity_change(c))) {

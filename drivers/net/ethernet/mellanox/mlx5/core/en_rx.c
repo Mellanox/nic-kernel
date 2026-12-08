@@ -756,7 +756,7 @@ void mlx5e_mpwqe_dealloc_linear_page(struct mlx5e_rq *rq)
 	li->frag_page.frags = li->max_frags;
 }
 
-INDIRECT_CALLABLE_SCOPE bool mlx5e_post_rx_wqes(struct mlx5e_rq *rq)
+INDIRECT_CALLABLE_SCOPE bool mlx5e_post_rx_wqes(struct mlx5e_rq *rq, int budget)
 {
 	struct mlx5_wq_cyc *wq = &rq->wqe.wq;
 	int wqe_bulk, count;
@@ -935,7 +935,8 @@ static void mlx5e_reclaim_mpwqe_pages(struct mlx5e_rq *rq, int head,
 	}
 }
 
-INDIRECT_CALLABLE_SCOPE bool mlx5e_post_rx_mpwqes(struct mlx5e_rq *rq)
+INDIRECT_CALLABLE_SCOPE bool mlx5e_post_rx_mpwqes(struct mlx5e_rq *rq,
+						  int budget)
 {
 	struct mlx5_wq_ll *wq = &rq->mpwqe.wq;
 	u16 umr_completed = rq->mpwqe.umr_completed;
@@ -944,6 +945,7 @@ INDIRECT_CALLABLE_SCOPE bool mlx5e_post_rx_mpwqes(struct mlx5e_rq *rq)
 	int alloc_err = 0;
 	u16 missing, i;
 	u16 head;
+	int bulk;
 
 	if (unlikely(!test_bit(MLX5E_RQ_STATE_ENABLED, &rq->state)))
 		return false;
@@ -962,13 +964,26 @@ INDIRECT_CALLABLE_SCOPE bool mlx5e_post_rx_mpwqes(struct mlx5e_rq *rq)
 	if (likely(missing < rq->mpwqe.min_wqe_bulk))
 		return false;
 
+	/* Post the WQEs that the RQ consumed since the last refill: a poll
+	 * handles at most budget CQEs, and each completes one WQE at most.
+	 * Of the WQEs that were missing before that, like on the first fill of
+	 * the RQ, post as many as budget packets fill. The next polls post
+	 * the rest. Don't leave them less than a minimal bulk.
+	 * An XSK RQ is not limited: its frames come from the Fill Ring,
+	 * already DMA mapped.
+	 */
+	bulk = min_t(u16, missing - rq->mpwqe.backlog, budget) +
+	       DIV_ROUND_UP(budget, 1 << rq->mpwqe.log_pkts_per_wqe);
+	if (rq->xsk_pool || missing < bulk + rq->mpwqe.min_wqe_bulk)
+		bulk = missing;
+
 	if (rq->page_pool)
 		page_pool_nid_changed(rq->page_pool, numa_mem_id());
 	if (rq->hd_page_pool)
 		page_pool_nid_changed(rq->hd_page_pool, numa_mem_id());
 
 	head = rq->mpwqe.actual_wq_head;
-	i = missing;
+	i = bulk;
 	do {
 		struct mlx5e_mpw_info *wi = mlx5e_get_mpw_info(rq, head);
 
@@ -992,7 +1007,8 @@ retry:
 		head = mlx5_wq_ll_get_wqe_next_ix(wq, head);
 	} while (--i);
 
-	rq->mpwqe.umr_last_bulk    = missing - i;
+	rq->mpwqe.umr_last_bulk    = bulk - i;
+	rq->mpwqe.backlog          = missing - rq->mpwqe.umr_last_bulk;
 	if (sq->doorbell_cseg) {
 		mlx5e_notify_hw(&sq->wq, sq->pc, sq->uar_map, sq->doorbell_cseg);
 		sq->doorbell_cseg = NULL;
@@ -1010,7 +1026,10 @@ retry:
 	if (unlikely(alloc_err == -ENOMEM && rq->xsk_pool))
 		return true;
 
-	return false;
+	/* The refill was limited: continue it in another poll, without
+	 * waiting for the UMR completion to trigger one.
+	 */
+	return rq->mpwqe.backlog && !alloc_err;
 }
 
 static void mlx5e_lro_update_tcp_hdr(struct mlx5_cqe64 *cqe, struct tcphdr *tcp)
