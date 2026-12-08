@@ -235,7 +235,8 @@ static void mlx5_infer_tx_disabled(struct lag_tracker *tracker, struct mlx5_lag 
 	mlx5_ldev_for_each(i, 0, ldev)
 		if (!tracker->netdev_state[i].tx_enabled ||
 		    !tracker->netdev_state[i].link_up)
-			ports[(*num_disabled)++] = i;
+			ports[(*num_disabled)++] =
+				mlx5_lag_xa_to_dev_idx(ldev, i);
 }
 
 void mlx5_infer_tx_enabled(struct lag_tracker *tracker, struct mlx5_lag *ldev,
@@ -247,7 +248,8 @@ void mlx5_infer_tx_enabled(struct lag_tracker *tracker, struct mlx5_lag *ldev,
 	mlx5_ldev_for_each(i, 0, ldev)
 		if (tracker->netdev_state[i].tx_enabled &&
 		    tracker->netdev_state[i].link_up)
-			ports[(*num_enabled)++] = i;
+			ports[(*num_enabled)++] =
+				mlx5_lag_xa_to_dev_idx(ldev, i);
 
 	if (*num_enabled == 0)
 		mlx5_infer_tx_disabled(tracker, ldev, ports, num_enabled);
