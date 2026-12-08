@@ -613,7 +613,7 @@ typedef struct sk_buff *
 typedef struct sk_buff *
 (*mlx5e_fp_skb_from_cqe)(struct mlx5e_rq *rq, struct mlx5e_wqe_frag_info *wi,
 			 struct mlx5_cqe64 *cqe, u32 cqe_bcnt);
-typedef bool (*mlx5e_fp_post_rx_wqes)(struct mlx5e_rq *rq);
+typedef bool (*mlx5e_fp_post_rx_wqes)(struct mlx5e_rq *rq, int budget);
 typedef void (*mlx5e_fp_dealloc_wqe)(struct mlx5e_rq*, u16);
 typedef void (*mlx5e_fp_shampo_dealloc_hd)(struct mlx5e_rq*, u16, u16, bool);
 
@@ -687,9 +687,11 @@ struct mlx5e_rq {
 			u16                    num_strides;
 			u16                    actual_wq_head;
 			u8                     log_stride_sz;
+			u8                     log_pkts_per_wqe;
 			u16                    umr_in_progress;
 			u16                    umr_last_bulk;
 			u16                    umr_completed;
+			u16                    backlog;
 			u8                     min_wqe_bulk;
 			u8                     page_shift;
 			u8                     pages_per_wqe;
