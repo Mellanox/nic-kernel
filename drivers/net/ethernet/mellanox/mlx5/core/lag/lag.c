@@ -483,15 +483,18 @@ int mlx5_lag_get_dev_index_by_seq(struct mlx5_lag *ldev, int seq)
  *   ports, as they do not represent a physical port
  * - Otherwise: iterate ports only
  */
-static u32 mlx5_lag_get_filter(struct mlx5_lag *ldev, struct mlx5_core_dev *dev)
+static u32 mlx5_lag_fn_filter(struct mlx5_lag *ldev, struct lag_fn *fn)
 {
-	struct lag_fn *fn = mlx5_lag_fn_by_dev(ldev, dev);
-
 	if (fn && fn->sd_fdb_active)
 		return mlx5_lag_fn_group_id(fn);
 	if (fn && (mlx5_lag_fn_group_id(fn) || ldev->virt_lag))
 		return MLX5_LAG_FILTER_ALL;
 	return MLX5_LAG_FILTER_PORTS;
+}
+
+static u32 mlx5_lag_get_filter(struct mlx5_lag *ldev, struct mlx5_core_dev *dev)
+{
+	return mlx5_lag_fn_filter(ldev, mlx5_lag_fn_by_dev(ldev, dev));
 }
 
 /* Reverse of mlx5_lag_get_dev_index_by_seq: given a device, return its
@@ -2908,19 +2911,17 @@ u8 mlx5_lag_get_slave_port(struct mlx5_core_dev *dev,
 			   struct net_device *slave)
 {
 	struct mlx5_lag *ldev;
-	unsigned long flags;
 	struct lag_fn *fn;
+	unsigned long i;
 	u8 port = 0;
-	int i;
 
-	spin_lock_irqsave(&lag_lock, flags);
-	ldev = mlx5_lag_dev(dev);
+	rcu_read_lock();
+	ldev = mlx5_lag_dev_rcu(dev);
 	if (!(ldev && __mlx5_lag_is_roce(ldev)))
 		goto unlock;
 
-	mlx5_ldev_for_each(i, 0, ldev) {
-		fn = mlx5_lag_fn(ldev, i);
-		if (fn->netdev == slave) {
+	mlx5_lag_for_each_fn(fn, i, ldev, MLX5_LAG_FILTER_PORTS) {
+		if (READ_ONCE(fn->netdev) == slave) {
 			port = i;
 			break;
 		}
@@ -2929,7 +2930,7 @@ u8 mlx5_lag_get_slave_port(struct mlx5_core_dev *dev,
 	port = ldev->v2p_map[port * ldev->buckets];
 
 unlock:
-	spin_unlock_irqrestore(&lag_lock, flags);
+	rcu_read_unlock();
 	return port;
 }
 EXPORT_SYMBOL(mlx5_lag_get_slave_port);
@@ -2949,35 +2950,45 @@ EXPORT_SYMBOL(mlx5_lag_get_num_ports);
 struct mlx5_core_dev *mlx5_lag_get_next_peer_mdev(struct mlx5_core_dev *dev, int *i)
 {
 	struct mlx5_core_dev *peer_dev = NULL;
+	struct lag_fn *fn, *own;
 	struct mlx5_lag *ldev;
-	unsigned long flags;
-	struct lag_fn *fn;
-	int idx;
+	unsigned long idx;
+	u32 filter;
 
-	spin_lock_irqsave(&lag_lock, flags);
-	ldev = mlx5_lag_dev(dev);
+	rcu_read_lock();
+	ldev = mlx5_lag_dev_rcu(dev);
 	if (!ldev)
+		goto unlock;
+
+	/* A device without a function is on its way out of the ldev, it
+	 * has no peers anymore.
+	 */
+	own = mlx5_lag_fn_by_dev(ldev, dev);
+	if (!own)
 		goto unlock;
 
 	if (*i == ldev->max_fns)
 		goto unlock;
-	mlx5_lag_for_each(idx, *i, ldev, mlx5_lag_get_filter(ldev, dev)) {
-		fn = mlx5_lag_fn(ldev, idx);
-		if (fn->dev != dev)
+
+	filter = mlx5_lag_fn_filter(ldev, own);
+	mlx5_lag_for_each_fn_start(fn, idx, *i, ldev, filter) {
+		peer_dev = READ_ONCE(fn->dev);
+		if (peer_dev && peer_dev != dev)
 			break;
+		peer_dev = NULL;
 	}
 
-	if (idx == ldev->max_fns) {
-		*i = idx;
-		goto unlock;
-	}
-	*i = idx + 1;
+	/* The device may have left during the walk, after which functions
+	 * it knew may have left as well: what was found is then not the
+	 * next peer of any state the device was part of.
+	 */
+	if (READ_ONCE(own->dev) != dev)
+		peer_dev = NULL;
 
-	fn = mlx5_lag_fn(ldev, idx);
-	peer_dev = fn->dev;
+	*i = peer_dev ? idx + 1 : ldev->max_fns;
 
 unlock:
-	spin_unlock_irqrestore(&lag_lock, flags);
+	rcu_read_unlock();
 	return peer_dev;
 }
 EXPORT_SYMBOL(mlx5_lag_get_next_peer_mdev);
@@ -2988,38 +2999,41 @@ int mlx5_lag_query_cong_counters(struct mlx5_core_dev *dev,
 				 size_t *offsets)
 {
 	int outlen = MLX5_ST_SZ_BYTES(query_cong_statistics_out);
-	struct mlx5_core_dev **mdev;
+	struct mlx5_core_dev *mdev[MLX5_MAX_PORTS];
 	int ret = 0, i, j, idx = 0;
+	struct mlx5_core_dev *port_dev;
 	struct mlx5_lag *ldev;
-	unsigned long flags;
+	unsigned long fn_idx;
 	struct lag_fn *fn;
-	int num_ports;
 	void *out;
 
 	out = kvzalloc(outlen, GFP_KERNEL);
 	if (!out)
 		return -ENOMEM;
 
-	ldev = mlx5_lag_dev(dev);
-	num_ports = ldev ? max_t(int, ldev->ports, 1) : 1;
-	mdev = kcalloc(num_ports, sizeof(mdev[0]), GFP_KERNEL);
-	if (!mdev) {
-		ret = -ENOMEM;
-		goto free_out;
-	}
-
 	memset(values, 0, sizeof(*values) * num_counters);
 
-	spin_lock_irqsave(&lag_lock, flags);
-	if (ldev && __mlx5_lag_is_active(ldev) && !ldev->virt_lag) {
-		mlx5_ldev_for_each(i, 0, ldev) {
-			fn = mlx5_lag_fn(ldev, i);
-			mdev[idx++] = fn->dev;
+	/* Collect the ports in the same RCU read section as the ldev
+	 * lookup. mlx5_lag_is_supported() limits the number of physical
+	 * ports to MLX5_MAX_PORTS. A virtual LAG member queries only its
+	 * own counters, as does a device which has lost its function.
+	 */
+	rcu_read_lock();
+	ldev = mlx5_lag_dev_rcu(dev);
+	if (ldev && mlx5_lag_fn_by_dev(ldev, dev) &&
+	    __mlx5_lag_is_active(ldev) && !ldev->virt_lag) {
+		mlx5_lag_for_each_fn(fn, fn_idx, ldev, MLX5_LAG_FILTER_PORTS) {
+			port_dev = READ_ONCE(fn->dev);
+			if (!port_dev)
+				continue;
+			if (idx == ARRAY_SIZE(mdev))
+				break;
+			mdev[idx++] = port_dev;
 		}
 	} else {
 		mdev[idx++] = dev;
 	}
-	spin_unlock_irqrestore(&lag_lock, flags);
+	rcu_read_unlock();
 
 	for (i = 0; i < idx; ++i) {
 		u32 in[MLX5_ST_SZ_DW(query_cong_statistics_in)] = {};
@@ -3029,15 +3043,12 @@ int mlx5_lag_query_cong_counters(struct mlx5_core_dev *dev,
 		ret = mlx5_cmd_exec_inout(mdev[i], query_cong_statistics, in,
 					  out);
 		if (ret)
-			goto free_mdev;
+			break;
 
 		for (j = 0; j < num_counters; ++j)
 			values[j] += be64_to_cpup((__be64 *)(out + offsets[j]));
 	}
 
-free_mdev:
-	kfree(mdev);
-free_out:
 	kvfree(out);
 	return ret;
 }
