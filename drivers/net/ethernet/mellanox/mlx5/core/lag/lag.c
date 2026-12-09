@@ -334,7 +334,7 @@ static void mlx5_ldev_free(struct kref *ref)
 			mlx5_eq_notifier_unregister(fn->dev, nb);
 		}
 		xa_erase(&ldev->fns, i);
-		kfree(fn);
+		kfree_rcu(fn, rcu);
 	}
 	xa_destroy(&ldev->fns);
 
@@ -343,8 +343,8 @@ static void mlx5_ldev_free(struct kref *ref)
 	cancel_work_sync(&ldev->speed_update_work);
 	destroy_workqueue(ldev->wq);
 	mutex_destroy(&ldev->lock);
-	kfree(ldev->v2p_map);
-	kfree(ldev);
+	kfree_rcu_mightsleep(ldev->v2p_map);
+	kfree_rcu(ldev, rcu);
 }
 
 static void mlx5_ldev_put(struct mlx5_lag *ldev)
@@ -2421,7 +2421,7 @@ void mlx5_ldev_remove_mdev(struct mlx5_lag *ldev,
 	fn->dev = NULL;
 	dev->priv.lag = NULL;
 	xa_erase(&ldev->fns, fn->idx);
-	kfree(fn);
+	kfree_rcu(fn, rcu);
 }
 
 /* Must be called with HCA devcom component lock held */

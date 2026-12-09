@@ -63,6 +63,7 @@ struct lag_fn {
 	struct mlx5_flow_table   *lag_demux_ft;
 	struct mlx5_flow_group   *lag_demux_fg;
 	struct xarray		  lag_demux_rules;
+	struct rcu_head		  rcu;
 };
 
 /* Used for collection of netdev event info. */
@@ -101,6 +102,7 @@ struct mlx5_lag {
 	/* Protect lag fields/state changes */
 	struct mutex		  lock;
 	struct lag_mpesw	  lag_mpesw;
+	struct rcu_head		  rcu;
 };
 
 static inline struct mlx5_lag *
