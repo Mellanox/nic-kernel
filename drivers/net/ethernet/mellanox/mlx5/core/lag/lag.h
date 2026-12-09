@@ -105,10 +105,25 @@ struct mlx5_lag {
 	struct rcu_head		  rcu;
 };
 
+/* dev->priv.lag is set and cleared with the HCA devcom component lock held
+ * for write and, for an ldev which is already in use, under ldev->lock.
+ *
+ * mlx5_lag_dev() is for a caller which holds one of them, or which otherwise
+ * knows that the device can't leave its ldev meanwhile. The callers don't
+ * have one lock in common, so there is no lockdep condition to check here.
+ * Anyone else uses mlx5_lag_dev_rcu() under rcu_read_lock() and doesn't sleep
+ * with the result.
+ */
 static inline struct mlx5_lag *
 mlx5_lag_dev(struct mlx5_core_dev *dev)
 {
-	return dev->priv.lag;
+	return rcu_dereference_protected(dev->priv.lag, true);
+}
+
+static inline struct mlx5_lag *
+mlx5_lag_dev_rcu(struct mlx5_core_dev *dev)
+{
+	return rcu_dereference(dev->priv.lag);
 }
 
 static inline struct lag_fn *
@@ -299,7 +314,8 @@ static inline int mlx5_lag_sd_fdb_active_get(struct mlx5_core_dev *dev,
 
 static inline bool mlx5_virt_lag_nonmember(struct mlx5_core_dev *dev)
 {
-	return mlx5_virt_lag_is_supported(dev) && !mlx5_lag_dev(dev);
+	return mlx5_virt_lag_is_supported(dev) &&
+	       !rcu_access_pointer(dev->priv.lag);
 }
 
 static inline bool mlx5_lag_is_supported(struct mlx5_core_dev *dev)

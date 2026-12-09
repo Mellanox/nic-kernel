@@ -2387,7 +2387,7 @@ int mlx5_ldev_add_mdev(struct mlx5_lag *ldev,
 	fn->idx = idx;
 	fn->dev = dev;
 	fn->group_id = group_id;
-	dev->priv.lag = ldev;
+	rcu_assign_pointer(dev->priv.lag, ldev);
 
 	if (group_id || ldev->virt_lag)
 		return 0;
@@ -2419,7 +2419,7 @@ void mlx5_ldev_remove_mdev(struct mlx5_lag *ldev,
 		mlx5_eq_notifier_unregister(dev, &fn->port_change_nb);
 
 	fn->dev = NULL;
-	dev->priv.lag = NULL;
+	RCU_INIT_POINTER(dev->priv.lag, NULL);
 	xa_erase(&ldev->fns, fn->idx);
 	kfree_rcu(fn, rcu);
 }
