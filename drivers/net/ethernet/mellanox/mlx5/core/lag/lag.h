@@ -339,6 +339,31 @@ static inline bool mlx5_lag_is_supported(struct mlx5_core_dev *dev)
 	     tmp = mlx5_get_next_lag_func(ldev, tmp, filter), \
 	     i = tmp, tmp < (ldev)->max_fns; tmp++)
 
+/* Whether a function is in the view which a filter selects. */
+static inline bool mlx5_lag_fn_match(struct mlx5_lag *ldev, struct lag_fn *fn,
+				     unsigned long idx, u32 filter)
+{
+	if (!READ_ONCE(fn->dev))
+		return false;
+	if (filter == MLX5_LAG_FILTER_PORTS)
+		return xa_get_mark(&ldev->fns, idx, MLX5_LAG_XA_MARK_PORT);
+	return filter == MLX5_LAG_FILTER_ALL || filter == fn->group_id;
+}
+
+/* Walk the functions themselves instead of their indices. A walker which
+ * holds neither ldev->lock nor the HCA devcom component lock, only the RCU
+ * read lock, and dereferences the functions has to use this one: a function
+ * can be removed under it, and looking an index up again may then return
+ * NULL. An index walk is still fine there as long as the result of
+ * mlx5_lag_fn() is checked for NULL.
+ */
+#define mlx5_lag_for_each_fn_start(fn, idx, start_index, ldev, filter) \
+	xa_for_each_start(&(ldev)->fns, idx, fn, start_index) \
+		for_each_if(mlx5_lag_fn_match(ldev, fn, idx, filter))
+
+#define mlx5_lag_for_each_fn(fn, idx, ldev, filter) \
+	mlx5_lag_for_each_fn_start(fn, idx, 0, ldev, filter)
+
 #define mlx5_lag_for_each_reverse(i, start_index, end_index, ldev, filter) \
 	for (int tmp = start_index, tmp1 = end_index; \
 	     tmp = mlx5_get_pre_lag_func(ldev, tmp, tmp1, filter), \
