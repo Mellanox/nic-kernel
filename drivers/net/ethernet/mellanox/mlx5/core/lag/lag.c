@@ -935,19 +935,17 @@ static int _mlx5_modify_lag(struct mlx5_lag *ldev,
 	return mlx5_cmd_modify_lag(dev0, ldev, ports);
 }
 
-static struct net_device *mlx5_lag_active_backup_get_netdev(struct mlx5_core_dev *dev)
+/* The netdevs of the ports are set and cleared under ldev->lock, which the
+ * callers hold.
+ */
+static struct net_device *
+mlx5_lag_active_backup_get_netdev(struct mlx5_lag *ldev)
 {
 	struct net_device *ndev = NULL;
 	struct lag_fn *fn;
-	struct mlx5_lag *ldev;
-	unsigned long flags;
 	int i, last_idx;
 
-	spin_lock_irqsave(&lag_lock, flags);
-	ldev = mlx5_lag_dev(dev);
-
-	if (!ldev)
-		goto unlock;
+	lockdep_assert_held(&ldev->lock);
 
 	mlx5_ldev_for_each(i, 0, ldev) {
 		fn = mlx5_lag_fn(ldev, i);
@@ -957,15 +955,12 @@ static struct net_device *mlx5_lag_active_backup_get_netdev(struct mlx5_core_dev
 	if (!ndev) {
 		last_idx = mlx5_lag_get_dev_index_by_seq(ldev, ldev->ports - 1);
 		if (last_idx < 0)
-			goto unlock;
+			return NULL;
 		fn = mlx5_lag_fn(ldev, last_idx);
 		ndev = fn->netdev;
 	}
 
 	dev_hold(ndev);
-
-unlock:
-	spin_unlock_irqrestore(&lag_lock, flags);
 
 	return ndev;
 }
@@ -1022,7 +1017,7 @@ void mlx5_modify_lag(struct mlx5_lag *ldev,
 	}
 
 	if (tracker->tx_type == NETDEV_LAG_TX_TYPE_ACTIVEBACKUP) {
-		struct net_device *ndev = mlx5_lag_active_backup_get_netdev(dev0);
+		struct net_device *ndev = mlx5_lag_active_backup_get_netdev(ldev);
 
 		if(!(ldev->mode == MLX5_LAG_MODE_ROCE))
 			mlx5_lag_drop_rule_setup(ldev, tracker);
@@ -1822,7 +1817,7 @@ static void mlx5_do_bond(struct mlx5_lag *ldev)
 			}
 		}
 		if (tracker.tx_type == NETDEV_LAG_TX_TYPE_ACTIVEBACKUP) {
-			ndev = mlx5_lag_active_backup_get_netdev(dev0);
+			ndev = mlx5_lag_active_backup_get_netdev(ldev);
 			/** Only sriov and roce lag should have tracker->TX_type
 			 *  set so no need to check the mode
 			 */
