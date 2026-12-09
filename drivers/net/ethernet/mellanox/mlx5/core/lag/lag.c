@@ -170,9 +170,15 @@ static u32 mlx5_lag_dev_group_id(struct mlx5_core_dev *dev)
 
 bool mlx5_lag_is_sw_managed(struct mlx5_core_dev *dev)
 {
-	struct mlx5_lag *ldev = mlx5_lag_dev(dev);
+	struct mlx5_lag *ldev;
+	bool res;
 
-	return mlx5_lag_is_sd(dev) || (ldev && ldev->virt_lag);
+	rcu_read_lock();
+	ldev = mlx5_lag_dev_rcu(dev);
+	res = ldev && (__mlx5_lag_is_sd(ldev, dev) || ldev->virt_lag);
+	rcu_read_unlock();
+
+	return res;
 }
 
 int mlx5_cmd_create_vport_lag(struct mlx5_core_dev *dev)
@@ -496,48 +502,59 @@ static u32 mlx5_lag_get_filter(struct mlx5_lag *ldev, struct mlx5_core_dev *dev)
  */
 int mlx5_lag_get_dev_seq(struct mlx5_core_dev *dev)
 {
-	struct mlx5_lag *ldev = mlx5_lag_dev(dev);
-	int master_idx, i, num = 1;
+	int master_idx, num = 1;
+	struct mlx5_lag *ldev;
 	struct lag_fn *fn;
+	int seq = -ENOENT;
+	unsigned long i;
 	u32 filter;
 
+	rcu_read_lock();
+	ldev = mlx5_lag_dev_rcu(dev);
 	if (!ldev)
-		return -ENOENT;
+		goto unlock;
 
 	filter = mlx5_lag_get_filter(ldev, dev);
 	master_idx = mlx5_lag_get_dev_index_by_seq_filter(ldev, 0, filter);
 	if (master_idx < 0)
-		return -ENOENT;
+		goto unlock;
 
 	fn = mlx5_lag_fn(ldev, master_idx);
-	if (fn && fn->dev == dev)
-		return 0;
+	if (fn && READ_ONCE(fn->dev) == dev) {
+		seq = 0;
+		goto unlock;
+	}
 
-	mlx5_lag_for_each(i, 0, ldev, filter) {
+	mlx5_lag_for_each_fn(fn, i, ldev, filter) {
 		if (i == master_idx)
 			continue;
-		fn = mlx5_lag_fn(ldev, i);
-		if (fn->dev == dev)
-			return num;
+		if (READ_ONCE(fn->dev) == dev) {
+			seq = num;
+			break;
+		}
 		num++;
 	}
-	return -ENOENT;
+
+unlock:
+	rcu_read_unlock();
+	return seq;
 }
 EXPORT_SYMBOL(mlx5_lag_get_dev_seq);
 
 int mlx5_lag_get_member_idx(struct mlx5_core_dev *dev)
 {
-	struct mlx5_lag *ldev = mlx5_lag_dev(dev);
+	struct mlx5_lag *ldev;
+	int idx = -ENOENT;
 	struct lag_fn *fn;
-	int idx;
 
-	if (!ldev)
-		return -ENOENT;
-
-	xa_lock(&ldev->fns);
-	fn = mlx5_lag_fn_by_dev(ldev, dev);
-	idx = fn ? fn->idx : -ENOENT;
-	xa_unlock(&ldev->fns);
+	rcu_read_lock();
+	ldev = mlx5_lag_dev_rcu(dev);
+	if (ldev) {
+		fn = mlx5_lag_fn_by_dev(ldev, dev);
+		if (fn)
+			idx = fn->idx;
+	}
+	rcu_read_unlock();
 
 	return idx;
 }
@@ -2929,12 +2946,15 @@ EXPORT_SYMBOL(mlx5_lag_get_slave_port);
 u8 mlx5_lag_get_num_ports(struct mlx5_core_dev *dev)
 {
 	struct mlx5_lag *ldev;
+	u8 ports = 0;
 
-	ldev = mlx5_lag_dev(dev);
-	if (!ldev)
-		return 0;
+	rcu_read_lock();
+	ldev = mlx5_lag_dev_rcu(dev);
+	if (ldev)
+		ports = max_t(u8, ldev->ports, 1);
+	rcu_read_unlock();
 
-	return max_t(u8, ldev->ports, 1);
+	return ports;
 }
 EXPORT_SYMBOL(mlx5_lag_get_num_ports);
 
