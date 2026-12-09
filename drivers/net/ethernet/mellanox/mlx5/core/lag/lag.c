@@ -418,15 +418,19 @@ int mlx5_lag_dev_get_netdev_idx(struct mlx5_lag *ldev,
 				struct net_device *ndev)
 {
 	struct lag_fn *fn;
-	int i;
+	int idx = -ENOENT;
+	unsigned long i;
 
-	mlx5_ldev_for_each(i, 0, ldev) {
-		fn = mlx5_lag_fn(ldev, i);
-		if (fn->netdev == ndev)
-			return i;
+	rcu_read_lock();
+	mlx5_lag_for_each_fn(fn, i, ldev, MLX5_LAG_FILTER_PORTS) {
+		if (READ_ONCE(fn->netdev) == ndev) {
+			idx = i;
+			break;
+		}
 	}
+	rcu_read_unlock();
 
-	return -ENOENT;
+	return idx;
 }
 
 static int mlx5_lag_get_master_idx(struct mlx5_lag *ldev)
@@ -2086,8 +2090,10 @@ static int mlx5_handle_changeupper_event(struct mlx5_lag *ldev,
 	struct slave *slave;
 	u8 bond_status = 0;
 	int num_slaves = 0;
+	unsigned long i;
 	int changed = 0;
-	int i, idx = -1;
+	int idx = -1;
+	bool found;
 
 	if (!netif_is_lag_master(upper))
 		return 0;
@@ -2102,14 +2108,15 @@ static int mlx5_handle_changeupper_event(struct mlx5_lag *ldev,
 	 */
 	rcu_read_lock();
 	for_each_netdev_in_bond_rcu(upper, ndev_tmp) {
-		mlx5_ldev_for_each(i, 0, ldev) {
-			fn = mlx5_lag_fn(ldev, i);
-			if (fn->netdev == ndev_tmp) {
+		found = false;
+		mlx5_lag_for_each_fn(fn, i, ldev, MLX5_LAG_FILTER_PORTS) {
+			if (READ_ONCE(fn->netdev) == ndev_tmp) {
 				idx++;
+				found = true;
 				break;
 			}
 		}
-		if (i < ldev->ports) {
+		if (found && i < ldev->ports) {
 			if (netif_is_bond_master(upper)) {
 				slave = bond_slave_get_rcu(ndev_tmp);
 				if (slave)
@@ -2335,7 +2342,7 @@ static void mlx5_ldev_add_netdev(struct mlx5_lag *ldev,
 	mlx5_ldev_for_each(i, 0, ldev) {
 		fn = mlx5_lag_fn(ldev, i);
 		if (fn->dev == dev) {
-			fn->netdev = netdev;
+			WRITE_ONCE(fn->netdev, netdev);
 			ldev->tracker.netdev_state[i].link_up = 0;
 			ldev->tracker.netdev_state[i].tx_enabled = 0;
 			break;
@@ -2355,7 +2362,7 @@ static void mlx5_ldev_remove_netdev(struct mlx5_lag *ldev,
 	mlx5_ldev_for_each(i, 0, ldev) {
 		fn = mlx5_lag_fn(ldev, i);
 		if (fn->netdev == netdev) {
-			fn->netdev = NULL;
+			WRITE_ONCE(fn->netdev, NULL);
 			break;
 		}
 	}
@@ -2367,14 +2374,17 @@ int mlx5_ldev_add_mdev(struct mlx5_lag *ldev,
 		       u32 group_id)
 {
 	struct lag_fn *fn;
-	u32 idx;
+	bool is_port;
 	int err;
 
 	fn = kzalloc_obj(*fn);
 	if (!fn)
 		return -ENOMEM;
 
-	err = xa_alloc(&ldev->fns, &idx, fn, XA_LIMIT(0, U8_MAX - 1),
+	/* xa_alloc() sets fn->idx before an RCU walker can see fn. */
+	fn->dev = dev;
+	fn->group_id = group_id;
+	err = xa_alloc(&ldev->fns, &fn->idx, fn, XA_LIMIT(0, U8_MAX - 1),
 		       GFP_KERNEL);
 	if (err) {
 		kfree(fn);
@@ -2382,17 +2392,19 @@ int mlx5_ldev_add_mdev(struct mlx5_lag *ldev,
 	}
 
 	/* max_fns is the iteration ceiling; grow it, never shrink. */
-	if (idx >= ldev->max_fns)
-		ldev->max_fns = idx + 1;
-	fn->idx = idx;
-	fn->dev = dev;
-	fn->group_id = group_id;
+	if (fn->idx >= ldev->max_fns)
+		ldev->max_fns = fn->idx + 1;
+
+	/* A reader gets the ldev from the device. Point the device at it
+	 * last, so that the reader finds the function with its port mark.
+	 */
+	is_port = !group_id && !ldev->virt_lag;
+	if (is_port)
+		xa_set_mark(&ldev->fns, fn->idx, MLX5_LAG_XA_MARK_PORT);
 	rcu_assign_pointer(dev->priv.lag, ldev);
 
-	if (group_id || ldev->virt_lag)
+	if (!is_port)
 		return 0;
-
-	xa_set_mark(&ldev->fns, idx, MLX5_LAG_XA_MARK_PORT);
 
 	MLX5_NB_INIT(&fn->port_change_nb,
 		     mlx5_lag_mpesw_port_change_event, PORT_CHANGE);
@@ -2418,8 +2430,13 @@ void mlx5_ldev_remove_mdev(struct mlx5_lag *ldev,
 	if (fn->port_change_nb.nb.notifier_call)
 		mlx5_eq_notifier_unregister(dev, &fn->port_change_nb);
 
-	fn->dev = NULL;
+	/* Walkers under RCU may still see the function, it is freed after
+	 * a grace period. Unlink the ldev from the device first: a reader
+	 * which got the ldev from it earlier and doesn't find the function
+	 * anymore treats the device as one which has left.
+	 */
 	RCU_INIT_POINTER(dev->priv.lag, NULL);
+	WRITE_ONCE(fn->dev, NULL);
 	xa_erase(&ldev->fns, fn->idx);
 	kfree_rcu(fn, rcu);
 }
