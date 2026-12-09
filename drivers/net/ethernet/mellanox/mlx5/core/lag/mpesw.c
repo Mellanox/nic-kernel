@@ -361,9 +361,10 @@ int mlx5_lag_mpesw_port_change_event(struct notifier_block *nb,
 						 struct lag_fn,
 						 port_change_nb);
 	struct mlx5_core_dev *dev = lag_fn->dev;
-	struct mlx5_lag *ldev = dev->priv.lag;
 	struct mlx5_eqe *eqe = data;
+	struct mlx5_lag *ldev;
 
+	ldev = mlx5_lag_dev(dev);
 	if (!ldev)
 		return NOTIFY_DONE;
 
