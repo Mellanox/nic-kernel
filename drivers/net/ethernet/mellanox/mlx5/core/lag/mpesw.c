@@ -314,12 +314,17 @@ int mlx5_lag_mpesw_do_mirred(struct mlx5_core_dev *mdev,
 			     struct net_device *out_dev,
 			     struct netlink_ext_ack *extack)
 {
-	struct mlx5_lag *ldev = mlx5_lag_dev(mdev);
+	struct mlx5_lag *ldev;
+	bool mpesw;
 
-	if (!netif_is_bond_master(out_dev) || !ldev)
+	if (!netif_is_bond_master(out_dev))
 		return 0;
 
-	if (READ_ONCE(ldev->mode) != MLX5_LAG_MODE_MPESW)
+	rcu_read_lock();
+	ldev = mlx5_lag_dev_rcu(mdev);
+	mpesw = ldev && READ_ONCE(ldev->mode) == MLX5_LAG_MODE_MPESW;
+	rcu_read_unlock();
+	if (!mpesw)
 		return 0;
 
 	NL_SET_ERR_MSG_MOD(extack, "can't forward to bond in mpesw mode");
@@ -328,10 +333,16 @@ int mlx5_lag_mpesw_do_mirred(struct mlx5_core_dev *mdev,
 
 bool mlx5_lag_is_mpesw(struct mlx5_core_dev *dev)
 {
-	struct mlx5_lag *ldev = mlx5_lag_dev(dev);
+	struct mlx5_lag *ldev;
+	bool res;
 
-	return ldev && READ_ONCE(ldev->mode) == MLX5_LAG_MODE_MPESW &&
-	       (ldev->virt_lag || __mlx5_lag_dev_is_port(ldev, dev));
+	rcu_read_lock();
+	ldev = mlx5_lag_dev_rcu(dev);
+	res = ldev && READ_ONCE(ldev->mode) == MLX5_LAG_MODE_MPESW &&
+	      (ldev->virt_lag || __mlx5_lag_dev_is_port(ldev, dev));
+	rcu_read_unlock();
+
+	return res;
 }
 EXPORT_SYMBOL(mlx5_lag_is_mpesw);
 
