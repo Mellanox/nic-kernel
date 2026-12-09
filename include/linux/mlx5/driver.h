@@ -613,7 +613,7 @@ struct mlx5_priv {
 	struct blocking_notifier_head esw_n_head;
 	struct mlx5_eswitch     *eswitch;
 	struct mlx5_core_sriov	sriov;
-	struct mlx5_lag		*lag;
+	struct mlx5_lag __rcu	*lag;
 	u32			flags;
 	struct mlx5_devcom_dev	*devc;
 	struct mlx5_devcom_comp_dev *hca_devcom_comp;
