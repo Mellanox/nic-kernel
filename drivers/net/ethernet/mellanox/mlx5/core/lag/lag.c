@@ -46,13 +46,6 @@
 #include "mp.h"
 #include "mpesw.h"
 
-
-/* General purpose, use for short periods of time.
- * Beware of lock dependencies (preferably, no locks should be acquired
- * under it).
- */
-static DEFINE_SPINLOCK(lag_lock);
-
 static int get_port_sel_mode(enum mlx5_lag_mode mode, unsigned long flags)
 {
 	if (test_bit(MLX5_LAG_MODE_FLAG_HASH_BASED, &flags))
@@ -2336,10 +2329,10 @@ static void mlx5_ldev_add_netdev(struct mlx5_lag *ldev,
 				struct net_device *netdev)
 {
 	struct lag_fn *fn;
-	unsigned long flags;
 	int i;
 
-	spin_lock_irqsave(&lag_lock, flags);
+	lockdep_assert_held(&ldev->lock);
+
 	/* Find fn entry by matching dev pointer */
 	mlx5_ldev_for_each(i, 0, ldev) {
 		fn = mlx5_lag_fn(ldev, i);
@@ -2350,17 +2343,16 @@ static void mlx5_ldev_add_netdev(struct mlx5_lag *ldev,
 			break;
 		}
 	}
-	spin_unlock_irqrestore(&lag_lock, flags);
 }
 
 static void mlx5_ldev_remove_netdev(struct mlx5_lag *ldev,
 				    struct net_device *netdev)
 {
 	struct lag_fn *fn;
-	unsigned long flags;
 	int i;
 
-	spin_lock_irqsave(&lag_lock, flags);
+	lockdep_assert_held(&ldev->lock);
+
 	mlx5_ldev_for_each(i, 0, ldev) {
 		fn = mlx5_lag_fn(ldev, i);
 		if (fn->netdev == netdev) {
@@ -2368,7 +2360,6 @@ static void mlx5_ldev_remove_netdev(struct mlx5_lag *ldev,
 			break;
 		}
 	}
-	spin_unlock_irqrestore(&lag_lock, flags);
 }
 
 int mlx5_ldev_add_mdev(struct mlx5_lag *ldev,
