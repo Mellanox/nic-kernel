@@ -483,10 +483,11 @@ static void dma_setup_need_sync(struct device *dev)
 	if (dma_map_direct(dev, ops) || use_dma_iommu(dev))
 		/*
 		 * dma_skip_sync will be reset to %false on first SWIOTLB buffer
-		 * mapping, if any. During the device initialization, it's
-		 * enough to check only for the DMA coherence.
+		 * mapping, if any, and is not set again after that. Until
+		 * then, it's enough to check only for the DMA coherence.
 		 */
-		dev_assign_dma_skip_sync(dev, dev_is_dma_coherent(dev));
+		dev_assign_dma_skip_sync(dev, dev_is_dma_coherent(dev) &&
+					 !dev_dma_swiotlb_used(dev));
 	else if (!ops->sync_single_for_device && !ops->sync_single_for_cpu &&
 		 !ops->sync_sg_for_device && !ops->sync_sg_for_cpu)
 		/*
