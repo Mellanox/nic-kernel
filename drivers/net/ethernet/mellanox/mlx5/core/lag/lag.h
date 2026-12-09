@@ -174,7 +174,7 @@ mlx5_lag_fn_by_dev(struct mlx5_lag *ldev, struct mlx5_core_dev *dev)
 	unsigned long idx;
 
 	xa_for_each(&ldev->fns, idx, fn) {
-		if (fn->dev == dev)
+		if (READ_ONCE(fn->dev) == dev)
 			return fn;
 	}
 	return NULL;

@@ -2264,11 +2264,10 @@ static void mlx5_lag_update_tracker_speed(struct lag_tracker *tracker,
 int mlx5_lag_query_bond_speed(struct mlx5_core_dev *mdev, u32 *speed)
 {
 	struct mlx5_lag *ldev;
-	unsigned long flags;
 	int ret = 0;
 
-	spin_lock_irqsave(&lag_lock, flags);
-	ldev = mlx5_lag_dev(mdev);
+	rcu_read_lock();
+	ldev = mlx5_lag_dev_rcu(mdev);
 	if (!ldev) {
 		ret = -ENODEV;
 		goto unlock;
@@ -2282,7 +2281,7 @@ int mlx5_lag_query_bond_speed(struct mlx5_core_dev *mdev, u32 *speed)
 	}
 
 unlock:
-	spin_unlock_irqrestore(&lag_lock, flags);
+	rcu_read_unlock();
 	return ret;
 }
 EXPORT_SYMBOL_GPL(mlx5_lag_query_bond_speed);
@@ -2652,13 +2651,13 @@ int mlx5_get_next_lag_func(struct mlx5_lag *ldev, int start_idx, u32 filter)
 	if (filter == MLX5_LAG_FILTER_PORTS) {
 		xa_for_each_marked_start(&ldev->fns, idx, fn,
 					 MLX5_LAG_XA_MARK_PORT, start_idx)
-			if (fn->dev)
+			if (READ_ONCE(fn->dev))
 				return idx;
 		return ldev->max_fns;
 	}
 
 	xa_for_each_start(&ldev->fns, idx, fn, start_idx) {
-		if (!fn->dev)
+		if (!READ_ONCE(fn->dev))
 			continue;
 		if (filter == MLX5_LAG_FILTER_ALL ||
 		    filter == mlx5_lag_fn_group_id(fn))
@@ -2670,13 +2669,12 @@ int mlx5_get_next_lag_func(struct mlx5_lag *ldev, int start_idx, u32 filter)
 bool mlx5_lag_is_roce(struct mlx5_core_dev *dev)
 {
 	struct mlx5_lag *ldev;
-	unsigned long flags;
 	bool res;
 
-	spin_lock_irqsave(&lag_lock, flags);
-	ldev = mlx5_lag_dev(dev);
+	rcu_read_lock();
+	ldev = mlx5_lag_dev_rcu(dev);
 	res  = ldev && __mlx5_lag_is_roce(ldev);
-	spin_unlock_irqrestore(&lag_lock, flags);
+	rcu_read_unlock();
 
 	return res;
 }
@@ -2685,14 +2683,13 @@ EXPORT_SYMBOL(mlx5_lag_is_roce);
 bool mlx5_lag_is_active(struct mlx5_core_dev *dev)
 {
 	struct mlx5_lag *ldev;
-	unsigned long flags;
 	bool res;
 
-	spin_lock_irqsave(&lag_lock, flags);
-	ldev = mlx5_lag_dev(dev);
+	rcu_read_lock();
+	ldev = mlx5_lag_dev_rcu(dev);
 	res  = ldev && (__mlx5_lag_is_active(ldev) ||
 			__mlx5_lag_is_sd_active(ldev, dev));
-	spin_unlock_irqrestore(&lag_lock, flags);
+	rcu_read_unlock();
 
 	return res;
 }
@@ -2701,14 +2698,13 @@ EXPORT_SYMBOL(mlx5_lag_is_active);
 bool mlx5_lag_mode_is_hash(struct mlx5_core_dev *dev)
 {
 	struct mlx5_lag *ldev;
-	unsigned long flags;
 	bool res = 0;
 
-	spin_lock_irqsave(&lag_lock, flags);
-	ldev = mlx5_lag_dev(dev);
+	rcu_read_lock();
+	ldev = mlx5_lag_dev_rcu(dev);
 	if (ldev)
 		res = test_bit(MLX5_LAG_MODE_FLAG_HASH_BASED, &ldev->mode_flags);
-	spin_unlock_irqrestore(&lag_lock, flags);
+	rcu_read_unlock();
 
 	return res;
 }
@@ -2717,13 +2713,12 @@ EXPORT_SYMBOL(mlx5_lag_mode_is_hash);
 bool mlx5_lag_is_master(struct mlx5_core_dev *dev)
 {
 	struct mlx5_lag *ldev;
-	unsigned long flags;
 	struct lag_fn *fn;
 	bool res = false;
 	int idx;
 
-	spin_lock_irqsave(&lag_lock, flags);
-	ldev = mlx5_lag_dev(dev);
+	rcu_read_lock();
+	ldev = mlx5_lag_dev_rcu(dev);
 	if (ldev) {
 		u32 filter;
 
@@ -2733,10 +2728,10 @@ bool mlx5_lag_is_master(struct mlx5_core_dev *dev)
 		if ((__mlx5_lag_is_active(ldev) ||
 		     __mlx5_lag_is_sd_active(ldev, dev)) && idx >= 0) {
 			fn = mlx5_lag_fn(ldev, idx);
-			res = fn && dev == fn->dev;
+			res = fn && dev == READ_ONCE(fn->dev);
 		}
 	}
-	spin_unlock_irqrestore(&lag_lock, flags);
+	rcu_read_unlock();
 
 	return res;
 }
@@ -2745,13 +2740,12 @@ EXPORT_SYMBOL(mlx5_lag_is_master);
 bool mlx5_lag_is_sriov(struct mlx5_core_dev *dev)
 {
 	struct mlx5_lag *ldev;
-	unsigned long flags;
 	bool res;
 
-	spin_lock_irqsave(&lag_lock, flags);
-	ldev = mlx5_lag_dev(dev);
+	rcu_read_lock();
+	ldev = mlx5_lag_dev_rcu(dev);
 	res  = ldev && __mlx5_lag_is_sriov(ldev);
-	spin_unlock_irqrestore(&lag_lock, flags);
+	rcu_read_unlock();
 
 	return res;
 }
@@ -2760,13 +2754,12 @@ EXPORT_SYMBOL(mlx5_lag_is_sriov);
 bool mlx5_lag_is_sd(struct mlx5_core_dev *dev)
 {
 	struct mlx5_lag *ldev;
-	unsigned long flags;
 	bool res;
 
-	spin_lock_irqsave(&lag_lock, flags);
-	ldev = mlx5_lag_dev(dev);
+	rcu_read_lock();
+	ldev = mlx5_lag_dev_rcu(dev);
 	res  = ldev && __mlx5_lag_is_sd(ldev, dev);
-	spin_unlock_irqrestore(&lag_lock, flags);
+	rcu_read_unlock();
 
 	return res;
 }
@@ -2774,18 +2767,17 @@ bool mlx5_lag_is_sd(struct mlx5_core_dev *dev)
 bool mlx5_lag_is_shared_fdb(struct mlx5_core_dev *dev)
 {
 	struct mlx5_lag *ldev;
-	unsigned long flags;
 	bool res = false;
 
-	spin_lock_irqsave(&lag_lock, flags);
-	ldev = mlx5_lag_dev(dev);
+	rcu_read_lock();
+	ldev = mlx5_lag_dev_rcu(dev);
 	if (ldev) {
 		res = test_bit(MLX5_LAG_MODE_FLAG_SHARED_FDB,
 			       &ldev->mode_flags);
 		if (__mlx5_lag_is_sd(ldev, dev) && !__mlx5_lag_is_active(ldev))
 			res = __mlx5_lag_is_sd_active(ldev, dev);
 	}
-	spin_unlock_irqrestore(&lag_lock, flags);
+	rcu_read_unlock();
 
 	return res;
 }
