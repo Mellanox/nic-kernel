@@ -422,6 +422,12 @@ static inline u32 mlx5e_rqwq_get_cur_sz(struct mlx5e_rq *rq)
 	}
 }
 
+static inline bool mlx5e_rq_has_min_rx_wqes(struct mlx5e_rq *rq)
+{
+	return mlx5e_rqwq_get_cur_sz(rq) >=
+	       mlx5_min_rx_wqes(rq->wq_type, mlx5e_rqwq_get_size(rq));
+}
+
 static inline u16 mlx5e_rqwq_get_head(struct mlx5e_rq *rq)
 {
 	switch (rq->wq_type) {

@@ -182,22 +182,32 @@ static int mlx5e_rx_reporter_timeout_recover(void *ctx)
 
 	/* Acquire netdev instance lock to synchronize with channel close and
 	 * reopen flows. Either successfully obtain the lock, or detect that
-	 * channels are closing for another reason, making this work no longer
-	 * necessary.
+	 * the RQ was deactivated, which channel close does before waiting for
+	 * this work, making this work no longer necessary. Don't rely on the
+	 * channels state: the old channels of a reconfiguration can be closed
+	 * after the new ones are activated.
 	 */
 	while (!netdev_trylock(rq->netdev)) {
-		if (!test_bit(MLX5E_STATE_CHANNELS_ACTIVE, &rq->priv->state))
+		if (!test_bit(MLX5E_RQ_STATE_ENABLED, &rq->state))
 			return 0;
 		msleep(20);
 	}
 	mutex_lock(&priv->state_lock);
 
+	/* The RQ may have been deactivated or filled while this work waited
+	 * for the locks, there is nothing to recover then.
+	 */
+	if (!test_bit(MLX5E_RQ_STATE_ENABLED, &rq->state) ||
+	    mlx5e_rq_has_min_rx_wqes(rq)) {
+		err = 0;
+		goto unlock;
+	}
+
 	eq = rq->cq.mcq.eq;
 
 	err = mlx5e_health_channel_eq_recover(rq->netdev, eq, rq->cq.ch_stats);
-	if (err && rq->icosq)
-		clear_bit(MLX5E_SQ_STATE_ENABLED, &rq->icosq->state);
 
+unlock:
 	mutex_unlock(&priv->state_lock);
 	netdev_unlock(rq->netdev);
 

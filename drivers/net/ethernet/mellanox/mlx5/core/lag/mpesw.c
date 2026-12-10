@@ -84,6 +84,8 @@ static void mlx5_mpesw_restore_sd_fdb(struct mlx5_lag *ldev)
 
 	mlx5_ldev_for_each(i, 0, ldev) {
 		fn = mlx5_lag_fn(ldev, i);
+		if (!fn->group_id)
+			continue;
 		err = mlx5_lag_shared_fdb_create(ldev, NULL, 0, fn->group_id);
 		if (err)
 			mlx5_core_warn(fn->dev,
@@ -104,19 +106,6 @@ static int mlx5_mpesw_teardown_sd_fdb(struct mlx5_lag *ldev)
 		mlx5_lag_shared_fdb_destroy(ldev, fn->group_id);
 	}
 	return 0;
-}
-
-static bool mlx5_lag_has_sd_group(struct mlx5_lag *ldev)
-{
-	struct lag_fn *fn;
-	int i;
-
-	mlx5_ldev_for_each(i, 0, ldev) {
-		fn = mlx5_lag_fn(ldev, i);
-		if (fn->group_id)
-			return true;
-	}
-	return false;
 }
 
 static bool mlx5_phys_mpesw_validate(struct mlx5_lag *ldev,

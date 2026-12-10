@@ -469,9 +469,20 @@ int mlx5_lag_get_dev_index_by_seq(struct mlx5_lag *ldev, int seq)
 	return -ENOENT;
 }
 
+static bool mlx5_lag_need_filter_all(struct mlx5_lag *ldev,
+				     struct lag_fn *fn)
+{
+	if (fn->group_id)
+		return true;
+	if (ldev->mode == MLX5_LAG_MODE_MPESW)
+		return true;
+	return false;
+}
+
 /* Return the appropriate iterator filter for a device in LAG:
  * - SD shared FDB active: iterate only the device's SD group
  * - SD group exists but shared FDB not active: iterate all devices
+ * - MPESW: iterate all devices, as MPESW spans SD secondaries as well
  * - Virt LAG: iterate all devices, since its members are not marked as
  *   ports, as they do not represent a physical port
  * - Otherwise: iterate ports only
@@ -482,7 +493,7 @@ static u32 mlx5_lag_get_filter(struct mlx5_lag *ldev, struct mlx5_core_dev *dev)
 
 	if (fn && fn->sd_fdb_active)
 		return fn->group_id;
-	if (fn && (fn->group_id || ldev->virt_lag))
+	if (fn && (mlx5_lag_need_filter_all(ldev, fn) || ldev->virt_lag))
 		return MLX5_LAG_FILTER_ALL;
 	return MLX5_LAG_FILTER_PORTS;
 }
@@ -1251,6 +1262,20 @@ int mlx5_deactivate_lag(struct mlx5_lag *ldev)
 	return err;
 }
 
+/* SD capable port whose group isn't combined, e.g. a secondary is unprobed */
+static bool mlx5_lag_has_uncombined_sd_port(struct mlx5_lag *ldev)
+{
+	struct lag_fn *fn;
+	int i;
+
+	mlx5_ldev_for_each(i, 0, ldev) {
+		fn = mlx5_lag_fn(ldev, i);
+		if (!fn->group_id && mlx5_sd_is_supported(fn->dev))
+			return true;
+	}
+	return false;
+}
+
 bool mlx5_lag_check_prereq(struct mlx5_lag *ldev)
 {
 	int master_idx = mlx5_lag_get_dev_index_by_seq(ldev, MLX5_LAG_P1);
@@ -1263,6 +1288,9 @@ bool mlx5_lag_check_prereq(struct mlx5_lag *ldev)
 	int i;
 
 	if (master_idx < 0 || mlx5_lag_num_devs(ldev) != ldev->ports)
+		return false;
+
+	if (mlx5_lag_has_uncombined_sd_port(ldev))
 		return false;
 
 #ifdef CONFIG_MLX5_ESWITCH
@@ -1845,9 +1873,9 @@ static void mlx5_do_bond(struct mlx5_lag *ldev)
 	}
 }
 
-/* The last mdev to unregister will destroy the workqueue before removing the
- * devcom component, and as all the mdevs use the same devcom component we are
- * guaranteed that the devcom is valid while the calling work is running.
+/* A member's handle is unregistered only after the member left the ldev
+ * and ldev->wq was flushed, so the handle returned to a work running on
+ * ldev->wq stays valid until that work returns.
  */
 struct mlx5_devcom_comp_dev *mlx5_lag_get_devcom_comp(struct mlx5_lag *ldev)
 {
@@ -2545,6 +2573,7 @@ recheck:
 	/* Send devcom event to notify peers that a device is being removed */
 	mlx5_devcom_send_event(dev->priv.hca_devcom_comp,
 			       LAG_DEVCOM_UNPAIR, LAG_DEVCOM_UNPAIR, dev);
+	flush_workqueue(ldev->wq);
 	mlx5_lag_unregister_hca_devcom_comp(dev);
 	mlx5_ldev_put(ldev);
 }
@@ -2767,6 +2796,22 @@ bool mlx5_lag_is_sriov(struct mlx5_core_dev *dev)
 }
 EXPORT_SYMBOL(mlx5_lag_is_sriov);
 
+bool mlx5_lag_has_sd_group(struct mlx5_lag *ldev)
+{
+	struct lag_fn *fn;
+	int i;
+
+	mlx5_ldev_for_each(i, 0, ldev) {
+		fn = mlx5_lag_fn(ldev, i);
+		if (fn->group_id)
+			return true;
+	}
+	return false;
+}
+
+/* An active LAG over an SD group is SD for all its members, including
+ * the non-SD ones.
+ */
 bool mlx5_lag_is_sd(struct mlx5_core_dev *dev)
 {
 	struct mlx5_lag *ldev;
@@ -2775,7 +2820,12 @@ bool mlx5_lag_is_sd(struct mlx5_core_dev *dev)
 
 	spin_lock_irqsave(&lag_lock, flags);
 	ldev = mlx5_lag_dev(dev);
-	res  = ldev && __mlx5_lag_is_sd(ldev, dev);
+	if (!ldev)
+		res = false;
+	else if (__mlx5_lag_is_active(ldev))
+		res = mlx5_lag_has_sd_group(ldev);
+	else
+		res = __mlx5_lag_is_sd(ldev, dev);
 	spin_unlock_irqrestore(&lag_lock, flags);
 
 	return res;

@@ -73,6 +73,8 @@ mlx5e_skb_from_cqe_mpwrq_nonlinear(struct mlx5e_rq *rq, struct mlx5e_mpw_info *w
 static void mlx5e_handle_rx_cqe(struct mlx5e_rq *rq, struct mlx5_cqe64 *cqe);
 static void mlx5e_handle_rx_cqe_mpwrq(struct mlx5e_rq *rq, struct mlx5_cqe64 *cqe);
 static void mlx5e_handle_rx_cqe_mpwrq_shampo(struct mlx5e_rq *rq, struct mlx5_cqe64 *cqe);
+static void
+mlx5e_shampo_flush_skb(struct mlx5e_rq *rq, struct mlx5_cqe64 *cqe, bool match);
 
 const struct mlx5e_rx_handlers mlx5e_rx_handlers_nic = {
 	.handle_rx_cqe       = mlx5e_handle_rx_cqe,
@@ -650,11 +652,12 @@ static int mlx5e_alloc_rx_mpwqe(struct mlx5e_rq *rq, u16 ix)
 	struct mlx5e_umr_wqe *umr_wqe;
 	u32 offset; /* 17-bit value with MTT. */
 	bool sync_locked;
-	u16 pi;
+	u16 pc, pi;
 	int err;
 	int i;
 
 	sync_locked = mlx5e_icosq_sync_lock(sq);
+	pc = sq->pc;
 	pi = mlx5e_icosq_get_next_pi(sq, rq->mpwqe.umr_wqebbs);
 	umr_wqe = mlx5_wq_cyc_get_wqe(wq, pi);
 	memcpy(umr_wqe, &rq->mpwqe.umr_wqe, sizeof(struct mlx5e_umr_wqe));
@@ -711,6 +714,10 @@ static int mlx5e_alloc_rx_mpwqe(struct mlx5e_rq *rq, u16 ix)
 	return 0;
 
 err_unmap:
+	/* Drop the padding NOPs of mlx5e_icosq_get_next_pi(), no WQE follows
+	 * them to request their completion.
+	 */
+	sq->pc = pc;
 	mlx5e_icosq_sync_unlock(sq, sync_locked);
 	while (--i >= 0) {
 		frag_page--;
@@ -997,13 +1004,13 @@ retry:
 	rq->mpwqe.umr_in_progress += rq->mpwqe.umr_last_bulk;
 	rq->mpwqe.actual_wq_head   = head;
 
-	/* If XSK Fill Ring doesn't have enough frames, report the error, so
-	 * that one of the actions can be performed:
-	 * 1. If need_wakeup is used, signal that the application has to kick
-	 * the driver when it refills the Fill Ring.
-	 * 2. Otherwise, busy poll by rescheduling the NAPI poll.
+	/* If ring fill fails due to lack of memory, return true to keep NAPI
+	 * polling until the refill succeeds.
+	 *
+	 * Similar for XSK. If need_wakeup is set, it will signal that the
+	 * application has to kick the driver when it refills the Fill Ring.
 	 */
-	if (unlikely(alloc_err == -ENOMEM && rq->xsk_pool))
+	if (unlikely(alloc_err == -ENOMEM))
 		return true;
 
 	return false;
@@ -1516,17 +1523,19 @@ static bool mlx5e_shampo_complete_rx_cqe(struct mlx5e_rq *rq,
 
 	stats->packets++;
 	stats->bytes += cqe_bcnt;
-	if (NAPI_GRO_CB(skb)->count != 1)
+	if (NAPI_GRO_CB(skb)->count != 1) {
+		/* Counters only, see mlx5e_ktls_shampo_can_merge() */
+		if (unlikely(get_cqe_tls_offload(cqe)))
+			mlx5e_ktls_handle_rx_skb(rq, skb, cqe, &cqe_bcnt);
 		return false;
+	}
 
 	if (mlx5e_build_rx_skb(cqe, cqe_bcnt, rq, skb))
 		return true;
 
 	skb_reset_network_header(skb);
-	if (!skb_flow_dissect_flow_keys(skb, &rq->hw_gro_data->fk, 0)) {
-		napi_gro_receive(rq->cq.napi, skb);
-		rq->hw_gro_data->skb = NULL;
-	}
+	if (!skb_flow_dissect_flow_keys(skb, &rq->hw_gro_data->fk, 0))
+		mlx5e_shampo_flush_skb(rq, cqe, false);
 	return false;
 }
 
@@ -1621,6 +1630,15 @@ mlx5e_skb_from_cqe_linear(struct mlx5e_rq *rq, struct mlx5e_wqe_frag_info *wi,
 	return skb;
 }
 
+static void mlx5e_wqe_account_frags(struct mlx5e_wqe_frag_info *head_wi,
+				    struct mlx5e_wqe_frag_info *end_wi)
+{
+	struct mlx5e_wqe_frag_info *pwi;
+
+	for (pwi = head_wi; pwi < end_wi; pwi++)
+		pwi->frag_page->frags++;
+}
+
 static struct sk_buff *
 mlx5e_skb_from_cqe_nonlinear(struct mlx5e_rq *rq, struct mlx5e_wqe_frag_info *wi,
 			     struct mlx5_cqe64 *cqe, u32 cqe_bcnt)
@@ -1681,17 +1699,23 @@ mlx5e_skb_from_cqe_nonlinear(struct mlx5e_rq *rq, struct mlx5e_wqe_frag_info *wi
 		if (mlx5e_xdp_handle(rq, prog, mxbuf)) {
 			if (__test_and_clear_bit(MLX5E_RQ_FLAG_XDP_XMIT,
 						 rq->flags)) {
-				struct mlx5e_wqe_frag_info *pwi;
-
-				for (pwi = head_wi; pwi < wi; pwi++)
-					pwi->frag_page->frags++;
+				mlx5e_wqe_account_frags(head_wi, wi);
+			} else if (unlikely(old_nr_frags != sinfo->nr_frags)) {
+				/* Dropped after XDP released some frags: their
+				 * refs are already gone. Count all frags and
+				 * return the remaining ones.
+				 */
+				mlx5e_wqe_account_frags(head_wi, wi);
+				xdp_return_buff(&mxbuf->xdp);
 			}
 			return NULL; /* page/packet was consumed by XDP */
 		}
 
 		nr_frags_free = old_nr_frags - sinfo->nr_frags;
 		if (unlikely(nr_frags_free))
-			truesize -= nr_frags_free * frag_info->frag_stride;
+			/* All frags have the same stride in XDP mode. */
+			truesize -= nr_frags_free *
+				    rq->wqe.info.arr[0].frag_stride;
 	}
 
 	skb = mlx5e_build_linear_skb(
@@ -1699,20 +1723,22 @@ mlx5e_skb_from_cqe_nonlinear(struct mlx5e_rq *rq, struct mlx5e_wqe_frag_info *wi
 		mxbuf->xdp.data - mxbuf->xdp.data_hard_start,
 		mxbuf->xdp.data_end - mxbuf->xdp.data,
 		mxbuf->xdp.data - mxbuf->xdp.data_meta);
-	if (unlikely(!skb))
+	if (unlikely(!skb)) {
+		if (unlikely(nr_frags_free)) {
+			mlx5e_wqe_account_frags(head_wi, wi);
+			xdp_return_buff(&mxbuf->xdp);
+		}
 		return NULL;
+	}
 
 	skb_mark_for_recycle(skb);
-	head_wi->frag_page->frags++;
+	mlx5e_wqe_account_frags(head_wi, wi);
 
 	if (xdp_buff_has_frags(&mxbuf->xdp)) {
 		/* sinfo->nr_frags is reset by build_skb, calculate again. */
 		xdp_update_skb_frags_info(skb, wi - head_wi - nr_frags_free - 1,
 					  sinfo->xdp_frags_size, truesize,
 					  xdp_buff_get_skb_flags(&mxbuf->xdp));
-
-		for (struct mlx5e_wqe_frag_info *pwi = head_wi + 1; pwi < wi; pwi++)
-			pwi->frag_page->frags++;
 	}
 
 	return skb;
@@ -1907,6 +1933,18 @@ mlx5e_shampo_fill_skb_data(struct sk_buff *skb, struct mlx5e_rq *rq,
 	} while (data_bcnt);
 }
 
+static void mlx5e_mpwqe_account_pages(struct mlx5e_frag_page *head_page,
+				      struct mlx5e_frag_page *end_page,
+				      struct mlx5e_frag_page *linear_page)
+{
+	struct mlx5e_frag_page *pfp;
+
+	for (pfp = head_page; pfp < end_page; pfp++)
+		pfp->frags++;
+
+	linear_page->frags++;
+}
+
 static struct sk_buff *
 mlx5e_skb_from_cqe_mpwrq_nonlinear(struct mlx5e_rq *rq, struct mlx5e_mpw_info *wi,
 				   struct mlx5_cqe64 *cqe, u16 cqe_bcnt, u32 head_offset,
@@ -2015,28 +2053,47 @@ mlx5e_skb_from_cqe_mpwrq_nonlinear(struct mlx5e_rq *rq, struct mlx5e_mpw_info *w
 	}
 
 	if (prog) {
-		u8 nr_frags_free, old_nr_frags = sinfo->nr_frags;
+		u8 old_nr_frags = sinfo->nr_frags;
 		u8 new_nr_frags;
 		u32 len;
 
 		if (mlx5e_xdp_handle(rq, prog, mxbuf)) {
 			if (__test_and_clear_bit(MLX5E_RQ_FLAG_XDP_XMIT, rq->flags)) {
-				struct mlx5e_frag_page *pfp;
-
-				for (pfp = head_page; pfp < frag_page; pfp++)
-					pfp->frags++;
-
-				linear_page->frags++;
+				mlx5e_mpwqe_account_pages(head_page, frag_page,
+							  linear_page);
+			} else if (unlikely(old_nr_frags != sinfo->nr_frags)) {
+				/* Dropped after XDP released some frags: their
+				 * refs are already gone. Count all frags and
+				 * return the remaining ones.
+				 */
+				mlx5e_mpwqe_account_pages(head_page, frag_page,
+							  linear_page);
+				xdp_return_buff(&mxbuf->xdp);
 			}
+
 			return NULL; /* page/packet was consumed by XDP */
 		}
 
+		mlx5e_mpwqe_account_pages(head_page, frag_page, linear_page);
+
 		new_nr_frags = sinfo->nr_frags;
-		nr_frags_free = old_nr_frags - new_nr_frags;
-		if (unlikely(nr_frags_free))
-			truesize -= (nr_frags_free - 1) * page_size +
-				ALIGN(pg_consumed_bytes,
-				      BIT(rq->mpwqe.log_stride_sz));
+		/* Frags can be released from the head and/or the tail. Only
+		 * the original first and last frags are partial pages, check
+		 * if they are still around.
+		 */
+		if (unlikely(new_nr_frags != old_nr_frags &&
+			     xdp_buff_has_frags(&mxbuf->xdp))) {
+			u32 stride = BIT(rq->mpwqe.log_stride_sz);
+			skb_frag_t *frags = sinfo->frags;
+
+			truesize = new_nr_frags * page_size;
+			if (skb_frag_netmem(&frags[0]) == head_page->netmem)
+				truesize -= head_offset;
+			if (skb_frag_netmem(&frags[new_nr_frags - 1]) ==
+			    (frag_page - 1)->netmem)
+				truesize -= page_size -
+					    ALIGN(pg_consumed_bytes, stride);
+		}
 
 		len = mxbuf->xdp.data_end - mxbuf->xdp.data;
 
@@ -2044,25 +2101,19 @@ mlx5e_skb_from_cqe_mpwrq_nonlinear(struct mlx5e_rq *rq, struct mlx5e_mpw_info *w
 			rq, mxbuf->xdp.data_hard_start, linear_frame_sz,
 			mxbuf->xdp.data - mxbuf->xdp.data_hard_start, len,
 			mxbuf->xdp.data - mxbuf->xdp.data_meta);
-		if (unlikely(!skb))
+		if (unlikely(!skb)) {
+			xdp_return_buff(&mxbuf->xdp);
 			return NULL;
+		}
 
 		skb_mark_for_recycle(skb);
-		linear_page->frags++;
 
 		if (xdp_buff_has_frags(&mxbuf->xdp)) {
-			struct mlx5e_frag_page *pagep;
-
 			/* sinfo->nr_frags is reset by build_skb, calculate again. */
 			xdp_update_skb_frags_info(skb, new_nr_frags,
 						  sinfo->xdp_frags_size,
 						  truesize,
 						  xdp_buff_get_skb_flags(&mxbuf->xdp));
-
-			pagep = head_page;
-			do
-				pagep->frags++;
-			while (++pagep < frag_page);
 
 			if (len < ETH_HLEN)
 				__pskb_pull_tail(skb, min(ETH_HLEN - len,

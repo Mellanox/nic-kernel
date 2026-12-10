@@ -46,6 +46,7 @@ The following functions are provided for managing shared devlink instances:
 * ``devlink_shd_put()``: Release a reference on a shared devlink instance
 * ``devlink_shd_get_priv()``: Get private data from shared devlink instance
 * ``shd_priv_to_devlink()``: Get shared devlink instance from its private data
+* ``devlink_shd()``: Get the shared devlink instance a devlink instance belongs to
 
 ``devlink_shd_get()`` returns ``ERR_PTR()`` on failure.
 
@@ -100,8 +101,11 @@ A global mutex (``shd_mutex``) protects the shared instances list during registr
 lock of the shared instance held, thus must not call ``devlink_shd_get()`` nor
 ``devlink_shd_put()``, and must use ``devl_*()`` variants of devlink API.
 
-Similarly to other nested devlink instance relationships, devlink lock of
-the shared instance should be always taken after the devlink lock of PF.
+Unlike other nested devlink instance relationships, devlink lock of the
+shared instance is always taken last, after the devlink lock of the PF or
+of any other instance nested in it. It must not be held while taking
+another instance lock or while waiting for a nested instance to be torn
+down.
 
 Reference Counting
 ------------------
