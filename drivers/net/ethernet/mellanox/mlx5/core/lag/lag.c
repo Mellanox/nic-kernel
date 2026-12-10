@@ -746,12 +746,12 @@ int mlx5_lag_num_netdevs(struct mlx5_lag *ldev)
 
 static bool __mlx5_lag_is_roce(struct mlx5_lag *ldev)
 {
-	return ldev->mode == MLX5_LAG_MODE_ROCE;
+	return READ_ONCE(ldev->mode) == MLX5_LAG_MODE_ROCE;
 }
 
 static bool __mlx5_lag_is_sriov(struct mlx5_lag *ldev)
 {
-	return ldev->mode == MLX5_LAG_MODE_SRIOV;
+	return READ_ONCE(ldev->mode) == MLX5_LAG_MODE_SRIOV;
 }
 
 static bool __mlx5_lag_is_sd_active(struct mlx5_lag *ldev,
@@ -1203,7 +1203,7 @@ int mlx5_activate_lag(struct mlx5_lag *ldev,
 	    !roce_lag)
 		mlx5_lag_drop_rule_setup(ldev, tracker);
 
-	ldev->mode = mode;
+	WRITE_ONCE(ldev->mode, mode);
 	ldev->mode_flags = flags;
 	return 0;
 }
@@ -1221,7 +1221,7 @@ int mlx5_deactivate_lag(struct mlx5_lag *ldev)
 		return -EINVAL;
 
 	dev0 = mlx5_lag_fn(ldev, master_idx)->dev;
-	ldev->mode = MLX5_LAG_MODE_NONE;
+	WRITE_ONCE(ldev->mode, MLX5_LAG_MODE_NONE);
 	ldev->mode_flags = 0;
 	mlx5_lag_mp_reset(ldev);
 
