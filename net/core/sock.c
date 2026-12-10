@@ -2422,7 +2422,7 @@ static void __sk_destruct(struct rcu_head *head)
 	sk_prot_free(sk->sk_prot_creator, sk);
 }
 
-void sk_net_refcnt_upgrade(struct sock *sk)
+void __sk_net_refcnt_upgrade(struct sock *sk, gfp_t gfp)
 {
 	struct net *net = sock_net(sk);
 
@@ -2430,8 +2430,13 @@ void sk_net_refcnt_upgrade(struct sock *sk)
 	__netns_tracker_free(net, &sk->ns_tracker, false);
 	net_passive_dec(net);
 	sk->sk_net_refcnt = 1;
-	get_net_track(net, &sk->ns_tracker, GFP_KERNEL);
+	get_net_track(net, &sk->ns_tracker, gfp);
 	sock_inuse_add(net, 1);
+}
+
+void sk_net_refcnt_upgrade(struct sock *sk)
+{
+	__sk_net_refcnt_upgrade(sk, GFP_KERNEL);
 }
 EXPORT_SYMBOL_GPL(sk_net_refcnt_upgrade);
 
@@ -2598,19 +2603,20 @@ struct sock *sk_clone(const struct sock *sk, const gfp_t priority,
 	RCU_INIT_POINTER(newsk->sk_filter, filter);
 	rcu_read_unlock();
 
-	if (unlikely(!is_charged || xfrm_sk_clone_policy(newsk, sk))) {
+	if (unlikely(!is_charged)) {
 		/* We need to make sure that we don't uncharge the new
 		 * socket if we couldn't charge it in the first place
 		 * as otherwise we uncharge the parent's filter.
 		 */
-		if (!is_charged)
-			RCU_INIT_POINTER(newsk->sk_filter, NULL);
-
+		RCU_INIT_POINTER(newsk->sk_filter, NULL);
 		goto free;
 	}
 
+	if (unlikely(xfrm_sk_clone_policy(newsk, sk)))
+		goto free_policy;
+
 	if (bpf_sk_storage_clone(sk, newsk))
-		goto free;
+		goto free_policy;
 
 	/* Clear sk_user_data if parent had the pointer tagged
 	 * as not suitable for copying when cloning.
@@ -2638,6 +2644,8 @@ struct sock *sk_clone(const struct sock *sk, const gfp_t priority,
 		sk_sockets_allocated_inc(newsk);
 out:
 	return newsk;
+free_policy:
+	xfrm_sk_free_policy(newsk);
 free:
 	/* It is still raw copy of parent, so invalidate
 	 * destructor and make plain sk_free()
