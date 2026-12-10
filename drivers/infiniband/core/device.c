@@ -312,6 +312,14 @@ static void ib_device_check_mandatory(struct ib_device *device)
 			break;
 		}
 	}
+
+	/*
+	 * Kernel ULPs must not bind to an adversarial_mode device. Its kverbs
+	 * ops are still present, as uverbs uses them, so clear kverbs_provider
+	 * explicitly. uverbs sets no_kverbs_req, so it still binds.
+	 */
+	if (device->adversarial_mode)
+		device->kverbs_provider = false;
 }
 
 /*
@@ -1030,12 +1038,13 @@ static void remove_one_compat_dev(struct ib_device *device, u32 id)
 
 	mutex_lock(&device->compat_devs_mutex);
 	cdev = xa_erase(&device->compat_devs, id);
-	mutex_unlock(&device->compat_devs_mutex);
 	if (cdev) {
 		ib_free_port_attrs(cdev);
 		device_del(&cdev->dev);
-		put_device(&cdev->dev);
 	}
+	mutex_unlock(&device->compat_devs_mutex);
+	if (cdev)
+		put_device(&cdev->dev);
 }
 
 static void remove_compat_devs(struct ib_device *device)
@@ -1146,19 +1155,21 @@ int rdma_compatdev_set(u8 enable)
 	return ret;
 }
 
-static void rdma_dev_exit_net(struct net *net)
+static void rdma_dev_cleanup_net(struct net *net)
 {
 	struct rdma_dev_net *rnet = rdma_net_to_dev_net(net);
 	struct ib_device *dev;
 	unsigned long index;
 	int ret;
 
+	if (net_eq(net, &init_net))
+		return;
+
 	down_write(&rdma_nets_rwsem);
 	/*
 	 * Prevent the ID from being re-used and hide the id from xa_for_each.
 	 */
-	ret = xa_err(xa_store(&rdma_nets, rnet->id, NULL, GFP_KERNEL));
-	WARN_ON(ret);
+	WARN_ON(!xa_erase(&rdma_nets, rnet->id));
 	up_write(&rdma_nets_rwsem);
 
 	down_read(&devices_rwsem);
@@ -1190,9 +1201,14 @@ static void rdma_dev_exit_net(struct net *net)
 		down_read(&devices_rwsem);
 	}
 	up_read(&devices_rwsem);
+}
 
+static void rdma_dev_exit_net(struct net *net)
+{
+	struct rdma_dev_net *rnet = rdma_net_to_dev_net(net);
+
+	rdma_dev_cleanup_net(net);
 	rdma_nl_net_exit(rnet);
-	xa_erase(&rdma_nets, rnet->id);
 }
 
 static __net_init int rdma_dev_init_net(struct net *net)
