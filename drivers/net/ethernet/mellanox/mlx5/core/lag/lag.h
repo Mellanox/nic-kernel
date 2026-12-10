@@ -80,6 +80,9 @@ struct lag_tracker {
  * It serves both its phys functions.
  */
 struct mlx5_lag {
+	/* Set under ldev->lock, or under RTNL by multipath. The query helpers
+	 * hold neither of them and read it with READ_ONCE().
+	 */
 	enum mlx5_lag_mode        mode;
 	unsigned long		  mode_flags;
 	unsigned long		  state_flags;
@@ -196,7 +199,7 @@ __mlx5_lag_dev_is_port(struct mlx5_lag *ldev, struct mlx5_core_dev *dev)
 static inline bool
 __mlx5_lag_is_active(struct mlx5_lag *ldev)
 {
-	return ldev->mode != MLX5_LAG_MODE_NONE;
+	return READ_ONCE(ldev->mode) != MLX5_LAG_MODE_NONE;
 }
 
 static inline bool
