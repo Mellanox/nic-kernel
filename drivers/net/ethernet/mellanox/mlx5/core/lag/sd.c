@@ -202,7 +202,7 @@ static void mlx5_lag_sd_join_primary(struct mlx5_core_dev *primary,
 	if (fn->group_id)
 		goto out;
 
-	fn->group_id = group_id;
+	WRITE_ONCE(fn->group_id, group_id);
 
 	mlx5_sd_for_each_secondary(i, primary, pos) {
 		err = mlx5_ldev_add_mdev(ldev, pos, group_id);
@@ -221,7 +221,7 @@ err:
 	to = pos;
 	mlx5_sd_for_each_secondary_to(i, primary, to, pos)
 		mlx5_ldev_remove_mdev(ldev, pos);
-	fn->group_id = 0;
+	WRITE_ONCE(fn->group_id, 0);
 	mutex_unlock(&ldev->lock);
 }
 
@@ -244,7 +244,7 @@ static void mlx5_lag_sd_leave_primary(struct mlx5_core_dev *primary)
 
 	fn = mlx5_lag_fn_by_dev(ldev, primary);
 	if (fn)
-		fn->group_id = 0;
+		WRITE_ONCE(fn->group_id, 0);
 	mutex_unlock(&ldev->lock);
 }
 
