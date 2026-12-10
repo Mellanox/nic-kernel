@@ -569,12 +569,40 @@ mlx5_esw_bridge_egress_table_cleanup(struct mlx5_esw_bridge *bridge)
 	mlx5_destroy_flow_table(bridge->egress_ft);
 }
 
+static int mlx5_esw_bridge_vport_metadata_get(struct mlx5_eswitch *esw, u16 vport_num,
+					      u16 esw_owner_vhca_id, bool peer, u32 *metadata)
+{
+	struct mlx5_devcom_comp_dev *devcom, *pos;
+	struct mlx5_eswitch *peer_esw;
+	int err = -ENODEV;
+
+	if (!peer) {
+		*metadata = mlx5_eswitch_get_vport_metadata_for_match(esw, vport_num);
+		return 0;
+	}
+
+	devcom = esw->devcom;
+	if (!mlx5_devcom_for_each_peer_begin(devcom))
+		return -ENODEV;
+
+	mlx5_devcom_for_each_peer_entry(devcom, peer_esw, pos) {
+		if (!mlx5_esw_is_owner(peer_esw, vport_num, esw_owner_vhca_id))
+			continue;
+
+		*metadata = mlx5_eswitch_get_vport_metadata_for_match(peer_esw, vport_num);
+		err = 0;
+		break;
+	}
+	mlx5_devcom_for_each_peer_end(devcom);
+
+	return err;
+}
+
 static struct mlx5_flow_handle *
-mlx5_esw_bridge_ingress_flow_with_esw_create(u16 vport_num, const unsigned char *addr,
-					     struct mlx5_esw_bridge_vlan *vlan,
-					     struct mlx5_fc *counter,
-					     struct mlx5_esw_bridge *bridge,
-					     struct mlx5_eswitch *esw)
+mlx5_esw_bridge_ingress_flow_create(u32 vport_metadata, const unsigned char *addr,
+				    struct mlx5_esw_bridge_vlan *vlan,
+				    struct mlx5_fc *counter,
+				    struct mlx5_esw_bridge *bridge)
 {
 	struct mlx5_esw_bridge_offloads *br_offloads = bridge->br_offloads;
 	struct mlx5_flow_act flow_act = {
@@ -601,8 +629,8 @@ mlx5_esw_bridge_ingress_flow_with_esw_create(u16 vport_num, const unsigned char 
 
 	MLX5_SET(fte_match_param, rule_spec->match_criteria,
 		 misc_parameters_2.metadata_reg_c_0, mlx5_eswitch_get_vport_metadata_mask());
-	MLX5_SET(fte_match_param, rule_spec->match_value, misc_parameters_2.metadata_reg_c_0,
-		 mlx5_eswitch_get_vport_metadata_for_match(esw, vport_num));
+	MLX5_SET(fte_match_param, rule_spec->match_value,
+		 misc_parameters_2.metadata_reg_c_0, vport_metadata);
 
 	if (vlan && vlan->pkt_reformat_push) {
 		flow_act.action |= MLX5_FLOW_CONTEXT_ACTION_PACKET_REFORMAT |
@@ -640,51 +668,7 @@ mlx5_esw_bridge_ingress_flow_with_esw_create(u16 vport_num, const unsigned char 
 }
 
 static struct mlx5_flow_handle *
-mlx5_esw_bridge_ingress_flow_create(u16 vport_num, const unsigned char *addr,
-				    struct mlx5_esw_bridge_vlan *vlan,
-				    struct mlx5_fc *counter,
-				    struct mlx5_esw_bridge *bridge)
-{
-	return mlx5_esw_bridge_ingress_flow_with_esw_create(vport_num, addr, vlan, counter,
-							    bridge, bridge->br_offloads->esw);
-}
-
-static struct mlx5_flow_handle *
-mlx5_esw_bridge_ingress_flow_peer_create(u16 vport_num, u16 esw_owner_vhca_id,
-					 const unsigned char *addr,
-					 struct mlx5_esw_bridge_vlan *vlan,
-					 struct mlx5_fc *counter,
-					 struct mlx5_esw_bridge *bridge)
-{
-	struct mlx5_devcom_comp_dev *devcom = bridge->br_offloads->esw->devcom, *pos;
-	struct mlx5_eswitch *tmp, *peer_esw = NULL;
-	static struct mlx5_flow_handle *handle;
-
-	if (!mlx5_devcom_for_each_peer_begin(devcom))
-		return ERR_PTR(-ENODEV);
-
-	mlx5_devcom_for_each_peer_entry(devcom, tmp, pos) {
-		if (mlx5_esw_is_owner(tmp, vport_num, esw_owner_vhca_id)) {
-			peer_esw = tmp;
-			break;
-		}
-	}
-
-	if (!peer_esw) {
-		handle = ERR_PTR(-ENODEV);
-		goto out;
-	}
-
-	handle = mlx5_esw_bridge_ingress_flow_with_esw_create(vport_num, addr, vlan, counter,
-							      bridge, peer_esw);
-
-out:
-	mlx5_devcom_for_each_peer_end(devcom);
-	return handle;
-}
-
-static struct mlx5_flow_handle *
-mlx5_esw_bridge_ingress_filter_flow_create(u16 vport_num, const unsigned char *addr,
+mlx5_esw_bridge_ingress_filter_flow_create(u32 vport_metadata, const unsigned char *addr,
 					   struct mlx5_esw_bridge *bridge)
 {
 	struct mlx5_esw_bridge_offloads *br_offloads = bridge->br_offloads;
@@ -715,8 +699,8 @@ mlx5_esw_bridge_ingress_filter_flow_create(u16 vport_num, const unsigned char *a
 
 	MLX5_SET(fte_match_param, rule_spec->match_criteria,
 		 misc_parameters_2.metadata_reg_c_0, mlx5_eswitch_get_vport_metadata_mask());
-	MLX5_SET(fte_match_param, rule_spec->match_value, misc_parameters_2.metadata_reg_c_0,
-		 mlx5_eswitch_get_vport_metadata_for_match(br_offloads->esw, vport_num));
+	MLX5_SET(fte_match_param, rule_spec->match_value,
+		 misc_parameters_2.metadata_reg_c_0, vport_metadata);
 
 	if (bridge->vlan_proto == ETH_P_8021Q) {
 		MLX5_SET_TO_ONES(fte_match_param, rule_spec->match_criteria,
@@ -1352,6 +1336,7 @@ mlx5_esw_bridge_fdb_entry_init(struct net_device *dev, u16 vport_num, u16 esw_ow
 	struct mlx5_esw_bridge_fdb_entry *entry;
 	struct mlx5_flow_handle *handle;
 	struct mlx5_fc *counter;
+	u32 vport_metadata;
 	int err;
 
 	if (bridge->flags & MLX5_ESW_BRIDGE_VLAN_FILTERING_FLAG && vid) {
@@ -1364,6 +1349,14 @@ mlx5_esw_bridge_fdb_entry_init(struct net_device *dev, u16 vport_num, u16 esw_ow
 	entry = mlx5_esw_bridge_fdb_lookup(bridge, addr, vid);
 	if (entry)
 		mlx5_esw_bridge_fdb_entry_notify_and_cleanup(entry, bridge);
+
+	err = mlx5_esw_bridge_vport_metadata_get(esw, vport_num, esw_owner_vhca_id, peer,
+						 &vport_metadata);
+	if (err) {
+		esw_warn(esw->dev, "Failed to get vport metadata (vport=%u,err=%d)\n",
+			 vport_num, err);
+		return ERR_PTR(err);
+	}
 
 	entry = kvzalloc_obj(*entry);
 	if (!entry)
@@ -1387,11 +1380,7 @@ mlx5_esw_bridge_fdb_entry_init(struct net_device *dev, u16 vport_num, u16 esw_ow
 	}
 	entry->ingress_counter = counter;
 
-	handle = peer ?
-		mlx5_esw_bridge_ingress_flow_peer_create(vport_num, esw_owner_vhca_id,
-							 addr, vlan, counter, bridge) :
-		mlx5_esw_bridge_ingress_flow_create(vport_num, addr, vlan,
-						    counter, bridge);
+	handle = mlx5_esw_bridge_ingress_flow_create(vport_metadata, addr, vlan, counter, bridge);
 	if (IS_ERR(handle)) {
 		err = PTR_ERR(handle);
 		esw_warn(esw->dev, "Failed to create ingress flow(vport=%u,err=%d,peer=%d)\n",
@@ -1401,7 +1390,7 @@ mlx5_esw_bridge_fdb_entry_init(struct net_device *dev, u16 vport_num, u16 esw_ow
 	entry->ingress_handle = handle;
 
 	if (bridge->flags & MLX5_ESW_BRIDGE_VLAN_FILTERING_FLAG) {
-		handle = mlx5_esw_bridge_ingress_filter_flow_create(vport_num, addr, bridge);
+		handle = mlx5_esw_bridge_ingress_filter_flow_create(vport_metadata, addr, bridge);
 		if (IS_ERR(handle)) {
 			err = PTR_ERR(handle);
 			esw_warn(esw->dev, "Failed to create ingress filter(vport=%u,err=%d)\n",
