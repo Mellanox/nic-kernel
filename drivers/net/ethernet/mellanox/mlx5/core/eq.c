@@ -1198,6 +1198,11 @@ int mlx5_eq_table_create(struct mlx5_core_dev *dev)
 	int err;
 
 	eq_table->max_comp_eqs = get_num_eqs(dev);
+	if (!eq_table->max_comp_eqs && !mlx5_core_is_sf(dev)) {
+		mlx5_core_err(dev, "No completion EQs, check max_io_eqs\n");
+		return -EINVAL;
+	}
+
 	err = create_async_eqs(dev);
 	if (err) {
 		mlx5_core_err(dev, "Failed to create async EQs\n");
