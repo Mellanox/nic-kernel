@@ -488,8 +488,8 @@ static u32 mlx5_lag_get_filter(struct mlx5_lag *ldev, struct mlx5_core_dev *dev)
 	struct lag_fn *fn = mlx5_lag_fn_by_dev(ldev, dev);
 
 	if (fn && fn->sd_fdb_active)
-		return fn->group_id;
-	if (fn && (fn->group_id || ldev->virt_lag))
+		return mlx5_lag_fn_group_id(fn);
+	if (fn && (mlx5_lag_fn_group_id(fn) || ldev->virt_lag))
 		return MLX5_LAG_FILTER_ALL;
 	return MLX5_LAG_FILTER_PORTS;
 }
@@ -2661,7 +2661,7 @@ int mlx5_get_next_lag_func(struct mlx5_lag *ldev, int start_idx, u32 filter)
 		if (!fn->dev)
 			continue;
 		if (filter == MLX5_LAG_FILTER_ALL ||
-		    filter == fn->group_id)
+		    filter == mlx5_lag_fn_group_id(fn))
 			return idx;
 	}
 	return ldev->max_fns;
