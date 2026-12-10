@@ -11,7 +11,7 @@
 
 static bool __mlx5_lag_is_multipath(struct mlx5_lag *ldev)
 {
-	return ldev->mode == MLX5_LAG_MODE_MULTIPATH;
+	return READ_ONCE(ldev->mode) == MLX5_LAG_MODE_MULTIPATH;
 }
 
 #define MLX5_LAG_MULTIPATH_OFFLOADS_SUPPORTED_PORTS 2
