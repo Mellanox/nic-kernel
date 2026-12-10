@@ -154,6 +154,15 @@ mlx5_lag_fn_by_dev_idx(struct mlx5_lag *ldev, int dev_idx)
 	return NULL;
 }
 
+/* The SD group of a function. A primary gets it when its group joins the
+ * ldev and loses it when the group leaves, under ldev->lock and the HCA
+ * devcom component. A reader which holds neither of them uses this helper.
+ */
+static inline u32 mlx5_lag_fn_group_id(const struct lag_fn *fn)
+{
+	return READ_ONCE(fn->group_id);
+}
+
 /* Find lag_fn by mlx5_core_dev pointer */
 static inline struct lag_fn *
 mlx5_lag_fn_by_dev(struct mlx5_lag *ldev, struct mlx5_core_dev *dev)
@@ -173,7 +182,7 @@ __mlx5_lag_is_sd(struct mlx5_lag *ldev, struct mlx5_core_dev *dev)
 {
 	struct lag_fn *fn = mlx5_lag_fn_by_dev(ldev, dev);
 
-	return fn && fn->group_id != 0;
+	return fn && mlx5_lag_fn_group_id(fn) != 0;
 }
 
 static inline bool
@@ -347,7 +356,8 @@ static inline bool mlx5_lag_fn_match(struct mlx5_lag *ldev, struct lag_fn *fn,
 		return false;
 	if (filter == MLX5_LAG_FILTER_PORTS)
 		return xa_get_mark(&ldev->fns, idx, MLX5_LAG_XA_MARK_PORT);
-	return filter == MLX5_LAG_FILTER_ALL || filter == fn->group_id;
+	return filter == MLX5_LAG_FILTER_ALL ||
+	       filter == mlx5_lag_fn_group_id(fn);
 }
 
 /* Walk the functions themselves instead of their indices. A walker which
