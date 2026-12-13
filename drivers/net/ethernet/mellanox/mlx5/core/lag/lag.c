@@ -2578,6 +2578,26 @@ int mlx5_get_next_lag_func(struct mlx5_lag *ldev, int start_idx, u32 filter)
 	return MLX5_MAX_PORTS;
 }
 
+/* Return the slot of the port with the lowest device index above *dev_idx
+ * and set *dev_idx to it, or -ENOENT if there is none.
+ */
+int mlx5_get_next_lag_func_by_dev_idx(struct mlx5_lag *ldev, int *dev_idx)
+{
+	int next_d = INT_MAX, next = -ENOENT;
+	int i, d;
+
+	mlx5_ldev_for_each(i, 0, ldev) {
+		d = mlx5_lag_xa_to_dev_idx(ldev, i);
+		if (d > *dev_idx && d < next_d) {
+			next_d = d;
+			next = i;
+		}
+	}
+	if (next >= 0)
+		*dev_idx = next_d;
+	return next;
+}
+
 bool mlx5_lag_is_roce(struct mlx5_core_dev *dev)
 {
 	struct mlx5_lag *ldev;
