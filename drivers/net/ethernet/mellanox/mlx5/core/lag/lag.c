@@ -225,25 +225,25 @@ EXPORT_SYMBOL(mlx5_cmd_destroy_vport_lag);
 static void mlx5_infer_tx_disabled(struct lag_tracker *tracker, struct mlx5_lag *ldev,
 				   u8 *ports, int *num_disabled)
 {
-	int i;
+	int i, d;
 
 	*num_disabled = 0;
-	mlx5_ldev_for_each(i, 0, ldev)
+	mlx5_lag_for_each_by_index(i, d, ldev)
 		if (!tracker->netdev_state[i].tx_enabled ||
 		    !tracker->netdev_state[i].link_up)
-			ports[(*num_disabled)++] = i;
+			ports[(*num_disabled)++] = d;
 }
 
 void mlx5_infer_tx_enabled(struct lag_tracker *tracker, struct mlx5_lag *ldev,
 			   u8 *ports, int *num_enabled)
 {
-	int i;
+	int i, d;
 
 	*num_enabled = 0;
-	mlx5_ldev_for_each(i, 0, ldev)
+	mlx5_lag_for_each_by_index(i, d, ldev)
 		if (tracker->netdev_state[i].tx_enabled &&
 		    tracker->netdev_state[i].link_up)
-			ports[(*num_enabled)++] = i;
+			ports[(*num_enabled)++] = d;
 
 	if (*num_enabled == 0)
 		mlx5_infer_tx_disabled(tracker, ldev, ports, num_enabled);
