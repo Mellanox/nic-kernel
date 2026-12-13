@@ -123,14 +123,16 @@ static inline int mlx5_lag_xa_to_dev_idx(struct mlx5_lag *ldev, int xa_idx)
 	return fn ? mlx5_get_dev_index(fn->dev) : -ENOENT;
 }
 
-/* Find lag_fn by device index (reverse lookup from mlx5_get_dev_index) */
+/* Find port lag_fn by device index (reverse lookup from mlx5_get_dev_index).
+ * SD secondaries share their primary's device index, skip them.
+ */
 static inline struct lag_fn *
 mlx5_lag_fn_by_dev_idx(struct mlx5_lag *ldev, int dev_idx)
 {
 	struct lag_fn *fn;
 	unsigned long idx;
 
-	xa_for_each(&ldev->fns, idx, fn) {
+	xa_for_each_marked(&ldev->fns, idx, fn, MLX5_LAG_XA_MARK_PORT) {
 		if (mlx5_get_dev_index(fn->dev) == dev_idx)
 			return fn;
 	}
@@ -310,6 +312,11 @@ static inline bool mlx5_lag_is_supported(struct mlx5_core_dev *dev)
 	mlx5_lag_for_each_reverse(i, start_index, end_index, ldev, \
 				  MLX5_LAG_FILTER_PORTS)
 
+/* Walk the ports in device index order: i is the slot, d the device index */
+#define mlx5_lag_for_each_by_index(i, d, ldev) \
+	for (d = -1; i = mlx5_get_next_lag_func_by_dev_idx(ldev, &d), i >= 0;)
+
+int mlx5_get_next_lag_func_by_dev_idx(struct mlx5_lag *ldev, int *dev_idx);
 int mlx5_get_pre_lag_func(struct mlx5_lag *ldev, int start_idx, int end_idx,
 			  u32 filter);
 int mlx5_get_next_lag_func(struct mlx5_lag *ldev, int start_idx, u32 filter);
