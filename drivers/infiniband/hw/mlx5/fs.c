@@ -1355,12 +1355,12 @@ static int add_op_fc_rules(struct mlx5_ib_dev *dev,
 			goto del_rules;
 		}
 	}
-	prio->refcount += spec_num;
 
 	err = xa_err(xa_store(qpn_opfc_xa, qp_num, per_qp_opfc, GFP_KERNEL));
 	if (err)
 		goto del_rules;
 
+	prio->refcount += spec_num;
 	kfree(spec);
 
 	return 0;
