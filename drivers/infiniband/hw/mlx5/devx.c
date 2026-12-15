@@ -1725,6 +1725,10 @@ static int UVERBS_HANDLER(MLX5_IB_METHOD_DEVX_OBJ_CREATE)(
 	}
 
 	if (opcode == MLX5_CMD_OP_CREATE_DCT) {
+		if (mlx5r_sd_active(dev)) {
+			err = -EOPNOTSUPP;
+			goto obj_free;
+		}
 		obj->flags |= DEVX_OBJ_FLAGS_DCT;
 		err = devx_create_dct(dev, mdev, &obj->core_dct, &user_in,
 				      cmd_out, cmd_out_len);
