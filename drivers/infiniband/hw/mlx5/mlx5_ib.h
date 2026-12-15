@@ -232,7 +232,6 @@ enum {
 #define MLX5_IB_FLOW_LEFTOVERS_PRIO	(MLX5_IB_FLOW_MCAST_PRIO + 1)
 
 #define MLX5_IB_NUM_FLOW_FT		(MLX5_IB_FLOW_LEFTOVERS_PRIO + 1)
-#define MLX5_IB_NUM_SNIFFER_FTS		2
 #define MLX5_IB_NUM_EGRESS_FTS		1
 #define MLX5_IB_NUM_FDB_FTS		MLX5_BY_PASS_NUM_REGULAR_PRIOS
 
@@ -254,6 +253,13 @@ struct mlx5_ib_flow_prio {
 	struct mlx5r_gvmi		*gvmi;
 };
 
+struct mlx5r_sd_tir {
+	struct mlx5_core_dev *mdev;
+	u32 tdn;
+	u32 rqtn;
+	u32 tirn;
+};
+
 struct mlx5_ib_flow_handler {
 	struct list_head		list;
 	struct ib_flow			ibflow;
@@ -267,6 +273,7 @@ struct mlx5_ib_flow_handler {
 	struct mlx5_flow_table		*sd_ft;
 	struct mlx5_flow_group		*sd_fg;
 	struct mlx5_flow_handle		*sd_rule;
+	struct mlx5r_sd_tir		*sd_tir;
 };
 
 struct mlx5_ib_flow_matcher {
@@ -313,7 +320,7 @@ enum mlx5_ib_optional_counter_type {
 
 struct mlx5_ib_flow_db {
 	struct mlx5_ib_flow_prio	prios[MLX5_IB_NUM_FLOW_FT];
-	struct mlx5_ib_flow_prio	sniffer[MLX5_IB_NUM_SNIFFER_FTS];
+	struct mlx5_ib_flow_prio	sniffer_rx;
 	struct mlx5_ib_flow_prio	egress[MLX5_IB_NUM_EGRESS_FTS];
 	struct mlx5_ib_flow_prio	fdb[MLX5_IB_NUM_FDB_FTS];
 	struct mlx5_ib_flow_prio        *nic_rx_class[MLX5_RDMA_TRANSPORT_BYPASS_PRIO];
@@ -1119,6 +1126,7 @@ struct mlx5_macsec {
 struct mlx5r_gvmi_flow_db {
 	struct mlx5_ib_flow_prio	opfc_prios[MLX5_IB_OPCOUNTER_MAX];
 	struct mlx5_ib_flow_prio	egress_prios[MLX5_IB_NUM_FLOW_FT];
+	struct mlx5_ib_flow_prio	sniffer_tx;
 	struct mlx5_ib_flow_prio	rdma_rx[MLX5_IB_NUM_FLOW_FT];
 	struct mlx5_ib_flow_prio	rdma_tx[MLX5_IB_NUM_FLOW_FT];
 	struct mlx5_ib_flow_prio	*rdma_transport_rx[MLX5_RDMA_TRANSPORT_BYPASS_PRIO];
