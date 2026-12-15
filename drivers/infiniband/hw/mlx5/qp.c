@@ -2993,6 +2993,8 @@ static int process_vendor_flags(struct mlx5_ib_dev *dev, struct mlx5_ib_qp *qp,
 	case MLX5_QP_FLAG_TYPE_DCT:
 		if (qp->type != IB_QPT_DRIVER)
 			return -EINVAL;
+		if (mlx5r_sd_active(dev))
+			return -EOPNOTSUPP;
 		qp->type = MLX5_IB_QPT_DCT;
 		break;
 	case 0:
