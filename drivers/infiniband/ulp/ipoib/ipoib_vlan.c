@@ -121,7 +121,13 @@ int __ipoib_vlan_add(struct ipoib_dev_priv *ppriv, struct ipoib_dev_priv *priv,
 	rn->mtu = priv->mcast_mtu;
 
 	priv->parent = ppriv->dev;
-	priv->pkey = pkey;
+	/*
+	 * ipoib_ndo_init() sets the full membership bit on every interface,
+	 * so 0x0105 and 0x8105 end up on the same partition. Set it here
+	 * already, so that is_child_unique() checks the P_Key the child
+	 * will really use.
+	 */
+	priv->pkey = pkey | 0x8000;
 	priv->child_type = type;
 
 	if (!is_child_unique(ppriv, priv)) {
@@ -256,6 +262,13 @@ int ipoib_vlan_delete(struct net_device *pdev, unsigned short pkey)
 
 	if (!capable(CAP_NET_ADMIN))
 		return -EPERM;
+
+	/*
+	 * Children always have the full membership bit set, see
+	 * ipoib_ndo_init(). Let a child created as 0x0105 be deleted
+	 * as 0x0105.
+	 */
+	pkey |= 0x8000;
 
 	if (!rtnl_trylock())
 		return restart_syscall();
