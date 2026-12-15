@@ -1112,6 +1112,75 @@ static struct mlx5_ib_flow_prio *get_opfc_prio(struct mlx5r_gvmi *gvmi,
 	return &gvmi->flow_db->opfc_prios[prio_type];
 }
 
+/* The CE and CNP rules forward to the next prio. fs_core needs a table after
+ * them and doesn't re-point them when the last one is destroyed, so they hold
+ * a reference on the packets/bytes table. Returns its type, or -1 for the
+ * packets/bytes rules, which end with ALLOW.
+ */
+static int get_opfc_fwd_end_type(enum mlx5_ib_optional_counter_type type)
+{
+	switch (type) {
+	case MLX5_IB_OPCOUNTER_CC_RX_CE_PKTS:
+	case MLX5_IB_OPCOUNTER_CC_RX_CNP_PKTS:
+		return MLX5_IB_OPCOUNTER_RDMA_RX_PACKETS;
+	case MLX5_IB_OPCOUNTER_CC_TX_CNP_PKTS:
+		return MLX5_IB_OPCOUNTER_RDMA_TX_PACKETS;
+	default:
+		return -1;
+	}
+}
+
+static struct mlx5_ib_flow_prio *
+get_or_create_opfc_prio(struct mlx5r_gvmi *gvmi,
+			enum mlx5_ib_optional_counter_type type)
+{
+	struct mlx5_flow_table_attr ft_attr = {};
+	enum mlx5_flow_namespace_type fn_type;
+	struct mlx5_flow_namespace *ns;
+	struct mlx5_ib_flow_prio *prio;
+	int priority;
+
+	switch (type) {
+	case MLX5_IB_OPCOUNTER_CC_RX_CE_PKTS:
+		fn_type = MLX5_FLOW_NAMESPACE_RDMA_RX_COUNTERS;
+		priority = RDMA_RX_ECN_OPCOUNTER_PRIO;
+		break;
+	case MLX5_IB_OPCOUNTER_CC_RX_CNP_PKTS:
+		fn_type = MLX5_FLOW_NAMESPACE_RDMA_RX_COUNTERS;
+		priority = RDMA_RX_CNP_OPCOUNTER_PRIO;
+		break;
+	case MLX5_IB_OPCOUNTER_CC_TX_CNP_PKTS:
+		fn_type = MLX5_FLOW_NAMESPACE_RDMA_TX_COUNTERS;
+		priority = RDMA_TX_CNP_OPCOUNTER_PRIO;
+		break;
+	case MLX5_IB_OPCOUNTER_RDMA_TX_PACKETS:
+	case MLX5_IB_OPCOUNTER_RDMA_TX_BYTES:
+		fn_type = MLX5_FLOW_NAMESPACE_RDMA_TX_COUNTERS;
+		priority = RDMA_TX_PKTS_BYTES_OPCOUNTER_PRIO;
+		break;
+	case MLX5_IB_OPCOUNTER_RDMA_RX_PACKETS:
+	case MLX5_IB_OPCOUNTER_RDMA_RX_BYTES:
+		fn_type = MLX5_FLOW_NAMESPACE_RDMA_RX_COUNTERS;
+		priority = RDMA_RX_PKTS_BYTES_OPCOUNTER_PRIO;
+		break;
+	default:
+		return ERR_PTR(-EOPNOTSUPP);
+	}
+
+	ns = mlx5_get_flow_namespace(gvmi->mdev, fn_type);
+	if (!ns)
+		return ERR_PTR(-EOPNOTSUPP);
+
+	prio = get_opfc_prio(gvmi, type);
+	if (prio->flow_table)
+		return prio;
+
+	ft_attr.prio = priority;
+	ft_attr.max_fte = gvmi->dev->num_ports * MAX_OPFC_RULES;
+	ft_attr.autogroup.max_num_groups = 1;
+	return _get_prio(ns, prio, &ft_attr);
+}
+
 static void put_per_qp_prio(struct mlx5r_gvmi *gvmi,
 			    enum mlx5_ib_optional_counter_type type)
 {
@@ -1431,15 +1500,12 @@ int mlx5_ib_fs_add_op_fc(struct mlx5r_gvmi *gvmi, u32 port_num,
 			 struct mlx5_ib_op_fc *opfc,
 			 enum mlx5_ib_optional_counter_type type)
 {
+	struct mlx5_ib_flow_prio *prio, *fwd_end = NULL;
 	struct mlx5_core_dev *mdev = gvmi->mdev;
 	struct mlx5_ib_dev *dev = gvmi->dev;
-	struct mlx5_flow_table_attr ft_attr = {};
-	enum mlx5_flow_namespace_type fn_type;
-	int priority, i, err, spec_num;
+	int i, err, spec_num, fwd_end_type;
 	struct mlx5_flow_act flow_act = {};
 	struct mlx5_flow_destination dst;
-	struct mlx5_flow_namespace *ns;
-	struct mlx5_ib_flow_prio *prio;
 	struct mlx5_flow_spec *spec;
 
 	spec = kzalloc_objs(*spec, MAX_OPFC_RULES);
@@ -1456,8 +1522,6 @@ int mlx5_ib_fs_add_op_fc(struct mlx5r_gvmi *gvmi, u32 port_num,
 			goto free;
 		}
 		spec_num = 2;
-		fn_type = MLX5_FLOW_NAMESPACE_RDMA_RX_COUNTERS;
-		priority = RDMA_RX_ECN_OPCOUNTER_PRIO;
 		break;
 
 	case MLX5_IB_OPCOUNTER_CC_RX_CNP_PKTS:
@@ -1468,8 +1532,6 @@ int mlx5_ib_fs_add_op_fc(struct mlx5r_gvmi *gvmi, u32 port_num,
 			goto free;
 		}
 		spec_num = 1;
-		fn_type = MLX5_FLOW_NAMESPACE_RDMA_RX_COUNTERS;
-		priority = RDMA_RX_CNP_OPCOUNTER_PRIO;
 		break;
 
 	case MLX5_IB_OPCOUNTER_CC_TX_CNP_PKTS:
@@ -1480,31 +1542,16 @@ int mlx5_ib_fs_add_op_fc(struct mlx5r_gvmi *gvmi, u32 port_num,
 			goto free;
 		}
 		spec_num = 1;
-		fn_type = MLX5_FLOW_NAMESPACE_RDMA_TX_COUNTERS;
-		priority = RDMA_TX_CNP_OPCOUNTER_PRIO;
 		break;
 
 	case MLX5_IB_OPCOUNTER_RDMA_TX_PACKETS:
 	case MLX5_IB_OPCOUNTER_RDMA_TX_BYTES:
-		spec_num = 1;
-		fn_type = MLX5_FLOW_NAMESPACE_RDMA_TX_COUNTERS;
-		priority = RDMA_TX_PKTS_BYTES_OPCOUNTER_PRIO;
-		break;
-
 	case MLX5_IB_OPCOUNTER_RDMA_RX_PACKETS:
 	case MLX5_IB_OPCOUNTER_RDMA_RX_BYTES:
 		spec_num = 1;
-		fn_type = MLX5_FLOW_NAMESPACE_RDMA_RX_COUNTERS;
-		priority = RDMA_RX_PKTS_BYTES_OPCOUNTER_PRIO;
 		break;
 
 	default:
-		err = -EOPNOTSUPP;
-		goto free;
-	}
-
-	ns = mlx5_get_flow_namespace(mdev, fn_type);
-	if (!ns) {
 		err = -EOPNOTSUPP;
 		goto free;
 	}
@@ -1513,14 +1560,18 @@ int mlx5_ib_fs_add_op_fc(struct mlx5r_gvmi *gvmi, u32 port_num,
 	if (err)
 		goto free;
 
-	prio = get_opfc_prio(gvmi, type);
-	if (!prio->flow_table) {
-		ft_attr.prio = priority;
-		ft_attr.max_fte = dev->num_ports * MAX_OPFC_RULES;
-		ft_attr.autogroup.max_num_groups = 1;
-		prio = _get_prio(ns, prio, &ft_attr);
-		if (IS_ERR(prio)) {
-			err = PTR_ERR(prio);
+	prio = get_or_create_opfc_prio(gvmi, type);
+	if (IS_ERR(prio)) {
+		err = PTR_ERR(prio);
+		goto put_per_qp_prio;
+	}
+
+	fwd_end_type = get_opfc_fwd_end_type(type);
+	if (fwd_end_type >= 0) {
+		fwd_end = get_or_create_opfc_prio(gvmi, fwd_end_type);
+		if (IS_ERR(fwd_end)) {
+			err = PTR_ERR(fwd_end);
+			fwd_end = NULL;
 			goto put_prio;
 		}
 	}
@@ -1528,10 +1579,12 @@ int mlx5_ib_fs_add_op_fc(struct mlx5r_gvmi *gvmi, u32 port_num,
 	dst.type = MLX5_FLOW_DESTINATION_TYPE_COUNTER;
 	dst.counter = opfc->fc;
 
-	flow_act.action =
-		MLX5_FLOW_CONTEXT_ACTION_COUNT | MLX5_FLOW_CONTEXT_ACTION_ALLOW;
-
 	for (i = 0; i < spec_num; i++) {
+		/* mlx5_add_flow_rules() rewrites FWD_NEXT_PRIO in flow_act */
+		flow_act.action =
+			MLX5_FLOW_CONTEXT_ACTION_COUNT |
+			(fwd_end ? MLX5_FLOW_CONTEXT_ACTION_FWD_NEXT_PRIO :
+				   MLX5_FLOW_CONTEXT_ACTION_ALLOW);
 		opfc->rule[i] = mlx5_add_flow_rules(prio->flow_table, &spec[i],
 						    &flow_act, &dst, 1);
 		if (IS_ERR(opfc->rule[i])) {
@@ -1540,6 +1593,8 @@ int mlx5_ib_fs_add_op_fc(struct mlx5r_gvmi *gvmi, u32 port_num,
 		}
 	}
 	prio->refcount += spec_num;
+	if (fwd_end)
+		fwd_end->refcount += spec_num;
 	kfree(spec);
 
 	return 0;
@@ -1547,8 +1602,11 @@ int mlx5_ib_fs_add_op_fc(struct mlx5r_gvmi *gvmi, u32 port_num,
 del_rules:
 	for (i -= 1; i >= 0; i--)
 		mlx5_del_flow_rules(opfc->rule[i]);
-	put_flow_table(dev, prio, false);
+	if (fwd_end)
+		put_flow_table(dev, fwd_end, false);
 put_prio:
+	put_flow_table(dev, prio, false);
+put_per_qp_prio:
 	put_per_qp_prio(gvmi, type);
 free:
 	kfree(spec);
@@ -1559,14 +1617,19 @@ void mlx5_ib_fs_remove_op_fc(struct mlx5r_gvmi *gvmi,
 			     struct mlx5_ib_op_fc *opfc,
 			     enum mlx5_ib_optional_counter_type type)
 {
-	struct mlx5_ib_flow_prio *prio;
-	int i;
+	struct mlx5_ib_flow_prio *prio, *fwd_end = NULL;
+	int i, fwd_end_type;
 
 	prio = get_opfc_prio(gvmi, type);
+	fwd_end_type = get_opfc_fwd_end_type(type);
+	if (fwd_end_type >= 0)
+		fwd_end = get_opfc_prio(gvmi, fwd_end_type);
 
 	for (i = 0; i < MAX_OPFC_RULES && opfc->rule[i]; i++) {
 		mlx5_del_flow_rules(opfc->rule[i]);
 		put_flow_table(gvmi->dev, prio, true);
+		if (fwd_end)
+			put_flow_table(gvmi->dev, fwd_end, true);
 	}
 
 	put_per_qp_prio(gvmi, type);
