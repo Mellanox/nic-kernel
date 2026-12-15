@@ -156,6 +156,7 @@ mlx5r_ft_gvmi(struct mlx5r_gvmi *gvmi, enum mlx5_flow_namespace_type type)
 	case MLX5_FLOW_NAMESPACE_RDMA_TX:
 	case MLX5_FLOW_NAMESPACE_RDMA_TRANSPORT_RX:
 	case MLX5_FLOW_NAMESPACE_RDMA_TRANSPORT_TX:
+	case MLX5_FLOW_NAMESPACE_SNIFFER_TX:
 		return gvmi;
 	default:
 		return &gvmi->dev->gvmi[0];
@@ -671,11 +672,6 @@ static void put_flow_table(struct mlx5_ib_dev *dev,
 
 #define MLX5_SD_BY_PASS_MULTI_DEST_LEVEL 64
 
-static bool mlx5r_gvmi_is_primary(struct mlx5r_gvmi *gvmi)
-{
-	return gvmi->mdev == mlx5r_primary_mdev(gvmi->dev);
-}
-
 static bool mlx5r_sd_flow_act_supported(struct mlx5_ib_dev *dev, u32 action)
 {
 	return !mlx5r_sd_active(dev) ||
@@ -817,6 +813,8 @@ mlx5r_add_flow_rules(struct mlx5_ib_flow_handler *handler,
 	act = *flow_act;
 	act.action &= ~MLX5_IB_SD_REMOTE_ACTIONS;
 	act.action |= MLX5_FLOW_CONTEXT_ACTION_FWD_DEST;
+	/* A leftovers table is at a higher level than the alias table */
+	act.flags |= FLOW_ACT_IGNORE_FLOW_LEVEL;
 	goto_dst.ft = handler->sd_goto_alias_ft;
 	rule = mlx5_add_flow_rules(ft, spec, &act, &goto_dst, 1);
 	if (IS_ERR(rule))
@@ -825,10 +823,20 @@ mlx5r_add_flow_rules(struct mlx5_ib_flow_handler *handler,
 	return rule;
 }
 
+static void mlx5r_sd_destroy_tir(struct mlx5r_sd_tir *tir)
+{
+	mlx5_core_destroy_tir(tir->mdev, tir->tirn);
+	mlx5_core_destroy_rqt(tir->mdev, tir->rqtn);
+	mlx5_core_dealloc_transport_domain(tir->mdev, tir->tdn);
+	kfree(tir);
+}
+
 static void mlx5r_del_flow_rules(struct mlx5_ib_flow_handler *handler)
 {
 	mlx5_del_flow_rules(handler->rule);
 	mlx5r_sd_del_remote_rule(handler);
+	if (handler->sd_tir)
+		mlx5r_sd_destroy_tir(handler->sd_tir);
 }
 
 static int mlx5_ib_destroy_flow(struct ib_flow *flow_id)
@@ -960,18 +968,18 @@ static struct mlx5_ib_flow_prio *get_flow_table(struct mlx5_ib_dev *dev,
 					   MLX5_FLOW_NAMESPACE_LEFTOVERS);
 		break;
 	case IB_FLOW_ATTR_SNIFFER:
-		if (!MLX5_CAP_FLOWTABLE(dev->mdev,
+		fn_type = ft_type == MLX5_IB_FT_RX ?
+				  MLX5_FLOW_NAMESPACE_SNIFFER_RX :
+				  MLX5_FLOW_NAMESPACE_SNIFFER_TX;
+		gvmi = mlx5r_ft_gvmi(gvmi, fn_type);
+		if (!MLX5_CAP_FLOWTABLE(gvmi->mdev,
 					allow_sniffer_and_nic_rx_shared_tir))
 			return ERR_PTR(-EOPNOTSUPP);
 
-		ns = mlx5_get_flow_namespace(
-			dev->mdev, ft_type == MLX5_IB_FT_RX ?
-					   MLX5_FLOW_NAMESPACE_SNIFFER_RX :
-					   MLX5_FLOW_NAMESPACE_SNIFFER_TX);
-
-		prio = &dev->flow_db->sniffer[ft_type];
-		prio->gvmi = mlx5r_ft_gvmi(gvmi,
-					   MLX5_FLOW_NAMESPACE_SNIFFER_RX);
+		ns = mlx5_get_flow_namespace(gvmi->mdev, fn_type);
+		prio = ft_type == MLX5_IB_FT_RX ? &dev->flow_db->sniffer_rx :
+						  &gvmi->flow_db->sniffer_tx;
+		prio->gvmi = gvmi;
 		priority = 0;
 		num_entries = 1;
 		num_groups = 1;
@@ -1904,38 +1912,141 @@ static struct mlx5_ib_flow_handler *create_leftovers_rule(struct mlx5_ib_dev *de
 	return handler;
 }
 
-static struct mlx5_ib_flow_handler *create_sniffer_rule(struct mlx5_ib_dev *dev,
-							struct mlx5r_gvmi *gvmi,
-							struct mlx5_ib_flow_prio *ft_rx,
-							struct mlx5_ib_flow_prio *ft_tx,
-							struct mlx5_flow_destination *dst)
+/* A TIR on @gvmi over the RQ of a raw packet QP on another core device */
+static struct mlx5r_sd_tir *mlx5r_sd_create_tir(struct mlx5r_gvmi *gvmi,
+						struct mlx5_ib_qp *mqp)
+{
+	struct mlx5_core_dev *mdev = gvmi->mdev;
+	int inlen = MLX5_ST_SZ_BYTES(create_rqt_in) +
+		    MLX5_ST_SZ_BYTES(rq_vhca);
+	u32 tir_in[MLX5_ST_SZ_DW(create_tir_in)] = {};
+	struct mlx5r_sd_tir *tir;
+	void *rqtc, *tirc;
+	u32 *rqt_in;
+	int err;
+
+	if (!MLX5_CAP_GEN(mdev, cross_vhca_rqt) ||
+	    !MLX5_CAP_GEN_2(mdev, max_rqt_vhca_id))
+		return ERR_PTR(-EOPNOTSUPP);
+
+	tir = kzalloc_obj(*tir);
+	rqt_in = kvzalloc(inlen, GFP_KERNEL);
+	if (!tir || !rqt_in) {
+		err = -ENOMEM;
+		goto free;
+	}
+	tir->mdev = mdev;
+
+	err = mlx5_core_alloc_transport_domain(mdev, &tir->tdn);
+	if (err)
+		goto free;
+
+	rqtc = MLX5_ADDR_OF(create_rqt_in, rqt_in, rqt_context);
+	MLX5_SET(rqtc, rqtc, rqt_max_size, 1);
+	MLX5_SET(rqtc, rqtc, rqt_actual_size, 1);
+	MLX5_SET(rqtc, rqtc, rq_vhca_id_format, 1);
+	MLX5_SET(rqtc, rqtc, rq_vhca[0].rq_num,
+		 mqp->raw_packet_qp.rq.base.mqp.qpn);
+	MLX5_SET(rqtc, rqtc, rq_vhca[0].rq_vhca_id,
+		 MLX5_CAP_GEN(qp_to_mdev(mqp), vhca_id));
+	err = mlx5_core_create_rqt(mdev, rqt_in, inlen, &tir->rqtn);
+	if (err)
+		goto dealloc_td;
+
+	tirc = MLX5_ADDR_OF(create_tir_in, tir_in, ctx);
+	MLX5_SET(tirc, tirc, disp_type, MLX5_TIRC_DISP_TYPE_INDIRECT);
+	MLX5_SET(tirc, tirc, indirect_table, tir->rqtn);
+	MLX5_SET(tirc, tirc, rx_hash_fn, MLX5_RX_HASH_FN_INVERTED_XOR8);
+	MLX5_SET(tirc, tirc, transport_domain, tir->tdn);
+	if (mqp->flags_en & MLX5_QP_FLAG_TUNNEL_OFFLOADS)
+		MLX5_SET(tirc, tirc, tunneled_offload_en, 1);
+	err = mlx5_core_create_tir(mdev, tir_in, &tir->tirn);
+	if (err)
+		goto destroy_rqt;
+
+	kvfree(rqt_in);
+	return tir;
+
+destroy_rqt:
+	mlx5_core_destroy_rqt(mdev, tir->rqtn);
+dealloc_td:
+	mlx5_core_dealloc_transport_domain(mdev, tir->tdn);
+free:
+	kvfree(rqt_in);
+	kfree(tir);
+	return ERR_PTR(err);
+}
+
+static struct mlx5_ib_flow_handler *
+mlx5r_create_sniffer_handler(struct mlx5_ib_dev *dev, struct mlx5_ib_qp *mqp,
+			     struct mlx5_ib_flow_prio *ft_prio,
+			     const struct ib_flow_attr *flow_attr,
+			     struct mlx5_flow_destination *dst)
+{
+	struct mlx5_flow_destination tir_dst = *dst;
+	struct mlx5_ib_flow_handler *handler;
+	struct mlx5r_sd_tir *tir = NULL;
+
+	/* Sniffer tables can't be aliased, so deliver through a TIR there */
+	if (dst->type == MLX5_FLOW_DESTINATION_TYPE_TIR &&
+	    ft_prio->gvmi != ibqp_to_gvmi(&mqp->ibqp)) {
+		tir = mlx5r_sd_create_tir(ft_prio->gvmi, mqp);
+		if (IS_ERR(tir))
+			return ERR_CAST(tir);
+		tir_dst.tir_num = tir->tirn;
+	}
+
+	handler = create_flow_rule(dev, ft_prio->gvmi, ft_prio, flow_attr,
+				   &tir_dst);
+	if (!IS_ERR(handler))
+		handler->sd_tir = tir;
+	else if (tir)
+		mlx5r_sd_destroy_tir(tir);
+	return handler;
+}
+
+static struct mlx5_ib_flow_handler *
+create_sniffer_rule(struct mlx5_ib_dev *dev, struct mlx5_ib_qp *mqp,
+		    struct mlx5_ib_flow_prio *ft_rx,
+		    struct mlx5_ib_flow_prio **ft_tx,
+		    struct mlx5_flow_destination *dst)
 {
 	struct mlx5_ib_flow_handler *handler_rx;
-	struct mlx5_ib_flow_handler *handler_tx;
-	int err;
+	struct mlx5_ib_flow_handler *handler_tx, *tmp;
+	int err, i;
 	static const struct ib_flow_attr flow_attr  = {
 		.num_of_specs = 0,
 		.type = IB_FLOW_ATTR_SNIFFER,
 		.size = sizeof(flow_attr)
 	};
 
-	handler_rx = create_flow_rule(dev, gvmi, ft_rx, &flow_attr, dst);
+	handler_rx = mlx5r_create_sniffer_handler(dev, mqp, ft_rx, &flow_attr,
+						  dst);
 	if (IS_ERR(handler_rx)) {
 		err = PTR_ERR(handler_rx);
 		goto err;
 	}
 
-	handler_tx = create_flow_rule(dev, gvmi, ft_tx, &flow_attr, dst);
-	if (IS_ERR(handler_tx)) {
-		err = PTR_ERR(handler_tx);
-		goto err_tx;
-	}
+	/* A core device's TX sniffer sees only what that device transmits */
+	for (i = 0; i < dev->num_gvmis; i++) {
+		handler_tx = mlx5r_create_sniffer_handler(dev, mqp, ft_tx[i],
+							  &flow_attr, dst);
+		if (IS_ERR(handler_tx)) {
+			err = PTR_ERR(handler_tx);
+			goto err_tx;
+		}
 
-	list_add(&handler_tx->list, &handler_rx->list);
+		list_add(&handler_tx->list, &handler_rx->list);
+	}
 
 	return handler_rx;
 
 err_tx:
+	list_for_each_entry_safe(handler_tx, tmp, &handler_rx->list, list) {
+		mlx5r_del_flow_rules(handler_tx);
+		handler_tx->prio->refcount--;
+		kfree(handler_tx);
+	}
 	mlx5r_del_flow_rules(handler_rx);
 	ft_rx->refcount--;
 	kfree(handler_rx);
@@ -1952,13 +2063,15 @@ static struct ib_flow *mlx5_ib_create_flow(struct ib_qp *qp,
 	struct mlx5_ib_qp *mqp = to_mqp(qp);
 	struct mlx5_ib_flow_handler *handler = NULL;
 	struct mlx5_flow_destination *dst = NULL;
-	struct mlx5_ib_flow_prio *ft_prio_tx = NULL;
+	struct mlx5_ib_flow_prio *ft_prio_tx[MLX5_IB_MAX_GVMIS] = {};
 	struct mlx5_ib_flow_prio *ft_prio;
 	bool is_egress = flow_attr->flags & IB_FLOW_ATTR_FLAGS_EGRESS;
 	struct mlx5_ib_create_flow *ucmd = NULL, ucmd_hdr;
 	size_t min_ucmd_sz, required_ucmd_sz;
+	struct mlx5r_gvmi *tx_gvmi;
 	int err;
 	int underlay_qpn;
+	int i;
 
 	if (udata && udata->inlen) {
 		min_ucmd_sz = offsetofend(struct mlx5_ib_create_flow, reserved);
@@ -2008,8 +2121,9 @@ static struct ib_flow *mlx5_ib_create_flow(struct ib_qp *qp,
 		goto free_ucmd;
 	}
 
-	if (!mlx5r_gvmi_is_primary(gvmi) &&
-	    flow_attr->type != IB_FLOW_ATTR_NORMAL) {
+	if (mlx5r_sd_active(dev) && flow_attr->type == IB_FLOW_ATTR_SNIFFER &&
+	    (qp->qp_type != IB_QPT_RAW_PACKET || mqp->is_rss ||
+	     !mqp->rq.wqe_cnt)) {
 		err = -EOPNOTSUPP;
 		goto free_ucmd;
 	}
@@ -2029,12 +2143,14 @@ static struct ib_flow *mlx5_ib_create_flow(struct ib_qp *qp,
 		goto unlock;
 	}
 	if (flow_attr->type == IB_FLOW_ATTR_SNIFFER) {
-		ft_prio_tx = get_flow_table(dev, gvmi, flow_attr,
-					    MLX5_IB_FT_TX);
-		if (IS_ERR(ft_prio_tx)) {
-			err = PTR_ERR(ft_prio_tx);
-			ft_prio_tx = NULL;
-			goto destroy_ft;
+		mlx5r_for_each_gvmi(dev, tx_gvmi, i) {
+			ft_prio_tx[i] = get_flow_table(dev, tx_gvmi, flow_attr,
+						       MLX5_IB_FT_TX);
+			if (IS_ERR(ft_prio_tx[i])) {
+				err = PTR_ERR(ft_prio_tx[i]);
+				ft_prio_tx[i] = NULL;
+				goto destroy_ft;
+			}
 		}
 	}
 
@@ -2062,7 +2178,7 @@ static struct ib_flow *mlx5_ib_create_flow(struct ib_qp *qp,
 						dst);
 		break;
 	case IB_FLOW_ATTR_SNIFFER:
-		handler = create_sniffer_rule(dev, gvmi, ft_prio, ft_prio_tx,
+		handler = create_sniffer_rule(dev, mqp, ft_prio, ft_prio_tx,
 					      dst);
 		break;
 	default:
@@ -2084,8 +2200,9 @@ static struct ib_flow *mlx5_ib_create_flow(struct ib_qp *qp,
 
 destroy_ft:
 	put_flow_table(dev, ft_prio, false);
-	if (ft_prio_tx)
-		put_flow_table(dev, ft_prio_tx, false);
+	for (i = 0; i < dev->num_gvmis; i++)
+		if (ft_prio_tx[i])
+			put_flow_table(dev, ft_prio_tx[i], false);
 unlock:
 	mutex_unlock(&dev->flow_db->lock);
 	kfree(dst);
@@ -3206,12 +3323,13 @@ void mlx5_ib_fs_cleanup_anchor(struct mlx5_ib_dev *dev)
 	int i;
 
 	fs_cleanup_anchor(dev->flow_db->prios, MLX5_IB_NUM_FLOW_FT);
-	fs_cleanup_anchor(dev->flow_db->sniffer, MLX5_IB_NUM_SNIFFER_FTS);
+	fs_cleanup_anchor(&dev->flow_db->sniffer_rx, 1);
 	fs_cleanup_anchor(dev->flow_db->egress, MLX5_IB_NUM_EGRESS_FTS);
 	fs_cleanup_anchor(dev->flow_db->fdb, MLX5_IB_NUM_FDB_FTS);
 	mlx5r_for_each_gvmi(dev, gvmi, i) {
 		fs_cleanup_anchor(gvmi->flow_db->egress_prios,
 				  MLX5_IB_NUM_FLOW_FT);
+		fs_cleanup_anchor(&gvmi->flow_db->sniffer_tx, 1);
 		fs_cleanup_anchor(gvmi->flow_db->rdma_rx, MLX5_IB_NUM_FLOW_FT);
 		fs_cleanup_anchor(gvmi->flow_db->rdma_tx, MLX5_IB_NUM_FLOW_FT);
 	}
