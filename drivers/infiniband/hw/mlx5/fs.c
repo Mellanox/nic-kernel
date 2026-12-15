@@ -1307,8 +1307,41 @@ static struct mlx5_per_qp_opfc *get_per_qp_opfc(struct xarray *qpn_opfc_xa,
 	return per_qp_opfc;
 }
 
-static int add_op_fc_rules(struct mlx5_ib_dev *dev,
-			   struct mlx5_core_dev *mdev,
+/* A bound QP's packets must not reach the port tables, as its per-QP
+ * counters are added to the port value. So its CE and CNP rules forward only
+ * if it has a packets/bytes rule, and then hold a reference on the per-QP
+ * packets/bytes table. Deciding by the QP's own rules, which don't change
+ * while it is bound, keeps bind and unbind in agreement. Returns that table,
+ * or NULL if the rules of the per-QP @type end with ALLOW.
+ */
+static struct mlx5_ib_flow_prio *
+get_per_qp_fwd_end(struct mlx5r_gvmi *gvmi,
+		   struct mlx5_per_qp_opfc *per_qp_opfc,
+		   enum mlx5_ib_optional_counter_type type)
+{
+	u32 per_qp_offset = MLX5_IB_OPCOUNTER_CC_RX_CE_PKTS_PER_QP;
+	struct mlx5_ib_flow_prio *fwd_end;
+	struct mlx5_ib_op_fc *in_use_opfc;
+	int fwd_end_type;
+
+	fwd_end_type = get_opfc_fwd_end_type(type - per_qp_offset);
+	if (fwd_end_type < 0)
+		return NULL;
+
+	fwd_end_type += per_qp_offset;
+	if (!per_qp_opfc->opfcs[fwd_end_type].fc &&
+	    !mlx5r_is_opfc_shared_and_in_use(per_qp_opfc->opfcs, fwd_end_type,
+					     &in_use_opfc))
+		return NULL;
+
+	fwd_end = get_opfc_prio(gvmi, fwd_end_type);
+	if (WARN_ON(!fwd_end->flow_table))
+		return NULL;
+
+	return fwd_end;
+}
+
+static int add_op_fc_rules(struct mlx5r_gvmi *gvmi,
 			   struct mlx5_fc *fc_arr[MLX5_IB_OPCOUNTER_MAX],
 			   struct xarray *qpn_opfc_xa,
 			   struct mlx5_per_qp_opfc *per_qp_opfc,
@@ -1317,6 +1350,9 @@ static int add_op_fc_rules(struct mlx5_ib_dev *dev,
 			   u32 qp_num, u32 port_num)
 {
 	struct mlx5_ib_op_fc *opfc = &per_qp_opfc->opfcs[type], *in_use_opfc;
+	struct mlx5_core_dev *mdev = gvmi->mdev;
+	struct mlx5_ib_flow_prio *fwd_end;
+	struct mlx5_ib_dev *dev = gvmi->dev;
 	struct mlx5_flow_act flow_act = {};
 	struct mlx5_flow_destination dst;
 	struct mlx5_flow_spec *spec;
@@ -1413,10 +1449,14 @@ static int add_op_fc_rules(struct mlx5_ib_dev *dev,
 	dst.type = MLX5_FLOW_DESTINATION_TYPE_COUNTER;
 	dst.counter = opfc->fc;
 
-	flow_act.action =
-		MLX5_FLOW_CONTEXT_ACTION_COUNT | MLX5_FLOW_CONTEXT_ACTION_ALLOW;
+	fwd_end = get_per_qp_fwd_end(gvmi, per_qp_opfc, type);
 
 	for (i = 0; i < spec_num; i++) {
+		/* mlx5_add_flow_rules() rewrites FWD_NEXT_PRIO in flow_act */
+		flow_act.action =
+			MLX5_FLOW_CONTEXT_ACTION_COUNT |
+			(fwd_end ? MLX5_FLOW_CONTEXT_ACTION_FWD_NEXT_PRIO :
+				   MLX5_FLOW_CONTEXT_ACTION_ALLOW);
 		opfc->rule[i] = mlx5_add_flow_rules(prio->flow_table, &spec[i],
 						    &flow_act, &dst, 1);
 		if (IS_ERR(opfc->rule[i])) {
@@ -1430,6 +1470,8 @@ static int add_op_fc_rules(struct mlx5_ib_dev *dev,
 		goto del_rules;
 
 	prio->refcount += spec_num;
+	if (fwd_end)
+		fwd_end->refcount += spec_num;
 	kfree(spec);
 
 	return 0;
@@ -1638,15 +1680,18 @@ void mlx5_ib_fs_remove_op_fc(struct mlx5r_gvmi *gvmi,
 void mlx5r_fs_unbind_op_fc(struct ib_qp *qp, struct xarray *qpn_opfc_xa)
 {
 	struct mlx5r_gvmi *gvmi = ibqp_to_gvmi(qp);
+	struct mlx5_ib_flow_prio *prio, *fwd_end;
 	struct mlx5_per_qp_opfc *per_qp_opfc;
 	struct mlx5_ib_op_fc *in_use_opfc;
-	struct mlx5_ib_flow_prio *prio;
 	int i, j;
 
 	per_qp_opfc = xa_load(qpn_opfc_xa, qp->qp_num);
 	if (!per_qp_opfc)
 		return;
 
+	/* The CE and CNP rules come before the packets/bytes rules, so these
+	 * are still in place when get_per_qp_fwd_end() checks them.
+	 */
 	for (i = MLX5_IB_OPCOUNTER_CC_RX_CE_PKTS_PER_QP;
 	     i <= MLX5_IB_OPCOUNTER_RDMA_RX_BYTES_PER_QP; i++) {
 		if (!per_qp_opfc->opfcs[i].fc)
@@ -1658,12 +1703,15 @@ void mlx5r_fs_unbind_op_fc(struct ib_qp *qp, struct xarray *qpn_opfc_xa)
 			continue;
 		}
 
+		fwd_end = get_per_qp_fwd_end(gvmi, per_qp_opfc, i);
 		for (j = 0; j < MAX_OPFC_RULES; j++) {
 			if (!per_qp_opfc->opfcs[i].rule[j])
 				continue;
 			mlx5_del_flow_rules(per_qp_opfc->opfcs[i].rule[j]);
 			prio = get_opfc_prio(gvmi, i);
 			put_flow_table(gvmi->dev, prio, true);
+			if (fwd_end)
+				put_flow_table(gvmi->dev, fwd_end, true);
 		}
 		per_qp_opfc->opfcs[i].fc = NULL;
 	}
@@ -1689,7 +1737,10 @@ int mlx5r_fs_bind_op_fc(struct ib_qp *qp,
 
 	cnts = &dev->port[port - 1].cnts;
 
-	for (i = 0; i <= MLX5_IB_OPCOUNTER_RDMA_RX_BYTES; i++) {
+	/* Add the packets/bytes rules first, as the CE and CNP rules forward
+	 * only if the QP already has them, see get_per_qp_fwd_end().
+	 */
+	for (i = MLX5_IB_OPCOUNTER_RDMA_RX_BYTES; i >= 0; i--) {
 		opfc = &cnts->opfcs[mlx5r_gvmi_idx(gvmi)][i];
 		if (!opfc->fc)
 			continue;
@@ -1715,7 +1766,7 @@ int mlx5r_fs_bind_op_fc(struct ib_qp *qp,
 			err = -ENOMEM;
 			goto free_fc;
 		}
-		err = add_op_fc_rules(dev, mdev, fc_arr, qpn_opfc_xa,
+		err = add_op_fc_rules(gvmi, fc_arr, qpn_opfc_xa,
 				      per_qp_opfc, prio, per_qp_type,
 				      qp->qp_num, port);
 		if (err)
