@@ -251,6 +251,7 @@ struct mlx5_ib_flow_prio {
 	struct mlx5_flow_table		*flow_table;
 	struct mlx5_ib_anchor		anchor;
 	unsigned int			refcount;
+	struct mlx5r_gvmi		*gvmi;
 };
 
 struct mlx5_ib_flow_handler {
@@ -312,14 +313,9 @@ enum mlx5_ib_optional_counter_type {
 
 struct mlx5_ib_flow_db {
 	struct mlx5_ib_flow_prio	prios[MLX5_IB_NUM_FLOW_FT];
-	struct mlx5_ib_flow_prio	egress_prios[MLX5_IB_NUM_FLOW_FT];
 	struct mlx5_ib_flow_prio	sniffer[MLX5_IB_NUM_SNIFFER_FTS];
 	struct mlx5_ib_flow_prio	egress[MLX5_IB_NUM_EGRESS_FTS];
 	struct mlx5_ib_flow_prio	fdb[MLX5_IB_NUM_FDB_FTS];
-	struct mlx5_ib_flow_prio	rdma_rx[MLX5_IB_NUM_FLOW_FT];
-	struct mlx5_ib_flow_prio	rdma_tx[MLX5_IB_NUM_FLOW_FT];
-	struct mlx5_ib_flow_prio        *rdma_transport_rx[MLX5_RDMA_TRANSPORT_BYPASS_PRIO];
-	struct mlx5_ib_flow_prio        *rdma_transport_tx[MLX5_RDMA_TRANSPORT_BYPASS_PRIO];
 	struct mlx5_ib_flow_prio        *nic_rx_class[MLX5_RDMA_TRANSPORT_BYPASS_PRIO];
 	/* Protect flow steering bypass flow tables
 	 * when add/del flow rules.
@@ -1002,7 +998,7 @@ struct mlx5_ib_flow_action {
 			struct mlx5_accel_esp_xfrm *ctx;
 		} esp_aes_gcm;
 		struct {
-			struct mlx5_ib_dev *dev;
+			enum mlx5_flow_namespace_type ns_type;
 			u32 sub_type;
 			union {
 				struct mlx5_modify_hdr *modify_hdr;
@@ -1060,7 +1056,7 @@ to_mcounters(struct ib_counters *ibcntrs)
 }
 
 int parse_flow_flow_action(struct mlx5_ib_flow_action *maction,
-			   bool is_egress,
+			   enum mlx5_flow_namespace_type ns_type,
 			   struct mlx5_flow_act *action);
 struct mlx5_ib_lb_state {
 	/* protect the user_td */
@@ -1122,6 +1118,11 @@ struct mlx5_macsec {
 
 struct mlx5r_gvmi_flow_db {
 	struct mlx5_ib_flow_prio	opfc_prios[MLX5_IB_OPCOUNTER_MAX];
+	struct mlx5_ib_flow_prio	egress_prios[MLX5_IB_NUM_FLOW_FT];
+	struct mlx5_ib_flow_prio	rdma_rx[MLX5_IB_NUM_FLOW_FT];
+	struct mlx5_ib_flow_prio	rdma_tx[MLX5_IB_NUM_FLOW_FT];
+	struct mlx5_ib_flow_prio	*rdma_transport_rx[MLX5_RDMA_TRANSPORT_BYPASS_PRIO];
+	struct mlx5_ib_flow_prio	*rdma_transport_tx[MLX5_RDMA_TRANSPORT_BYPASS_PRIO];
 };
 
 struct mlx5r_gvmi {
