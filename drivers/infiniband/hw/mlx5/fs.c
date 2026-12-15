@@ -147,13 +147,34 @@ static int check_mpls_supp_fields(u32 field_support, const __be32 *set_mask)
 	memchr_inv((void *)&filter.field + sizeof(filter.field), 0,            \
 		   sizeof(filter) - offsetofend(typeof(filter), field))
 
+static struct mlx5r_gvmi *
+mlx5r_ft_gvmi(struct mlx5r_gvmi *gvmi, enum mlx5_flow_namespace_type type)
+{
+	switch (type) {
+	case MLX5_FLOW_NAMESPACE_EGRESS:
+	case MLX5_FLOW_NAMESPACE_RDMA_RX:
+	case MLX5_FLOW_NAMESPACE_RDMA_TX:
+	case MLX5_FLOW_NAMESPACE_RDMA_TRANSPORT_RX:
+	case MLX5_FLOW_NAMESPACE_RDMA_TRANSPORT_TX:
+		return gvmi;
+	default:
+		return &gvmi->dev->gvmi[0];
+	}
+}
+
 int parse_flow_flow_action(struct mlx5_ib_flow_action *maction,
-			   bool is_egress,
+			   enum mlx5_flow_namespace_type ns_type,
 			   struct mlx5_flow_act *action)
 {
+	struct mlx5r_gvmi *gvmi;
 
 	switch (maction->ib_action.type) {
 	case IB_FLOW_ACTION_UNSPECIFIED:
+		/* FW looks the action up on the core device of the table */
+		gvmi = to_mucontext(maction->ib_action.uobject->context)->gvmi;
+		if (mlx5r_ft_gvmi(gvmi, maction->flow_action_raw.ns_type) !=
+		    mlx5r_ft_gvmi(gvmi, ns_type))
+			return -EINVAL;
 		if (maction->flow_action_raw.sub_type ==
 		    MLX5_IB_FLOW_ACTION_MODIFY_HEADER) {
 			if (action->action & MLX5_FLOW_CONTEXT_ACTION_MOD_HDR)
@@ -518,7 +539,9 @@ static int parse_flow_attr(struct mlx5_core_dev *mdev,
 		break;
 	case IB_FLOW_SPEC_ACTION_HANDLE:
 		ret = parse_flow_flow_action(to_mflow_act(ib_spec->action.act),
-			flow_attr->flags & IB_FLOW_ATTR_FLAGS_EGRESS, action);
+			flow_attr->flags & IB_FLOW_ATTR_FLAGS_EGRESS ?
+			MLX5_FLOW_NAMESPACE_EGRESS : MLX5_FLOW_NAMESPACE_BYPASS,
+			action);
 		if (ret)
 			return ret;
 		break;
@@ -769,7 +792,8 @@ free:
 
 static struct mlx5_flow_handle *
 mlx5r_add_flow_rules(struct mlx5_ib_flow_handler *handler,
-		     struct mlx5r_gvmi *gvmi, struct mlx5_flow_table *ft,
+		     struct mlx5r_gvmi *gvmi,
+		     struct mlx5_ib_flow_prio *ft_prio,
 		     struct mlx5_flow_spec *spec,
 		     struct mlx5_flow_act *flow_act,
 		     struct mlx5_flow_destination *dst, int dst_num)
@@ -777,11 +801,12 @@ mlx5r_add_flow_rules(struct mlx5_ib_flow_handler *handler,
 	struct mlx5_flow_destination goto_dst = {
 		.type = MLX5_FLOW_DESTINATION_TYPE_FLOW_TABLE,
 	};
+	struct mlx5_flow_table *ft = ft_prio->flow_table;
 	struct mlx5_flow_handle *rule;
 	struct mlx5_flow_act act;
 	int err;
 
-	if (mlx5r_gvmi_is_primary(gvmi) || !dst_num)
+	if (ft_prio->gvmi == gvmi || !dst_num)
 		return mlx5_add_flow_rules(ft, spec, flow_act, dst, dst_num);
 
 	err = mlx5r_sd_add_remote_rule(handler, gvmi, spec, flow_act, dst,
@@ -873,6 +898,7 @@ static struct mlx5_ib_flow_prio *_get_prio(struct mlx5_flow_namespace *ns,
 }
 
 static struct mlx5_ib_flow_prio *get_flow_table(struct mlx5_ib_dev *dev,
+						struct mlx5r_gvmi *gvmi,
 						struct ib_flow_attr *flow_attr,
 						enum flow_table_type ft_type)
 {
@@ -914,12 +940,13 @@ static struct mlx5_ib_flow_prio *get_flow_table(struct mlx5_ib_dev *dev,
 			max_table_size = BIT(MLX5_CAP_FLOWTABLE_NIC_TX(
 				dev->mdev, log_max_ft_size));
 			fn_type = MLX5_FLOW_NAMESPACE_EGRESS;
-			prio = &dev->flow_db->egress_prios[priority];
+			prio = &gvmi->flow_db->egress_prios[priority];
 			if (!dev->is_rep && !esw_encap &&
 			    MLX5_CAP_FLOWTABLE_NIC_TX(dev->mdev, reformat))
 				flags |= MLX5_FLOW_TABLE_TUNNEL_EN_REFORMAT;
 		}
-		ns = mlx5_get_flow_namespace(dev->mdev, fn_type);
+		prio->gvmi = mlx5r_ft_gvmi(gvmi, fn_type);
+		ns = mlx5_get_flow_namespace(prio->gvmi->mdev, fn_type);
 		num_entries = MLX5_FS_MAX_ENTRIES;
 		num_groups = MLX5_FS_MAX_TYPES;
 		break;
@@ -929,6 +956,8 @@ static struct mlx5_ib_flow_prio *get_flow_table(struct mlx5_ib_dev *dev,
 					     MLX5_FLOW_NAMESPACE_LEFTOVERS);
 		build_leftovers_ft_param(&priority, &num_entries, &num_groups);
 		prio = &dev->flow_db->prios[MLX5_IB_FLOW_LEFTOVERS_PRIO];
+		prio->gvmi = mlx5r_ft_gvmi(gvmi,
+					   MLX5_FLOW_NAMESPACE_LEFTOVERS);
 		break;
 	case IB_FLOW_ATTR_SNIFFER:
 		if (!MLX5_CAP_FLOWTABLE(dev->mdev,
@@ -941,6 +970,8 @@ static struct mlx5_ib_flow_prio *get_flow_table(struct mlx5_ib_dev *dev,
 					   MLX5_FLOW_NAMESPACE_SNIFFER_TX);
 
 		prio = &dev->flow_db->sniffer[ft_type];
+		prio->gvmi = mlx5r_ft_gvmi(gvmi,
+					   MLX5_FLOW_NAMESPACE_SNIFFER_RX);
 		priority = 0;
 		num_entries = 1;
 		num_groups = 1;
@@ -1791,12 +1822,13 @@ static struct mlx5_ib_flow_handler *_create_flow_rule(struct mlx5_ib_dev *dev,
 		goto free;
 	}
 
-	if (!mlx5r_sd_flow_act_supported(dev, flow_act.action)) {
+	if (!(flow_attr->flags & IB_FLOW_ATTR_FLAGS_EGRESS) &&
+	    !mlx5r_sd_flow_act_supported(dev, flow_act.action)) {
 		err = -EOPNOTSUPP;
 		goto free;
 	}
 
-	handler->rule = mlx5r_add_flow_rules(handler, gvmi, ft, spec,
+	handler->rule = mlx5r_add_flow_rules(handler, gvmi, ft_prio, spec,
 					     &flow_act, rule_dst, dest_num);
 
 	if (IS_ERR(handler->rule)) {
@@ -1977,7 +2009,7 @@ static struct ib_flow *mlx5_ib_create_flow(struct ib_qp *qp,
 	}
 
 	if (!mlx5r_gvmi_is_primary(gvmi) &&
-	    (is_egress || flow_attr->type != IB_FLOW_ATTR_NORMAL)) {
+	    flow_attr->type != IB_FLOW_ATTR_NORMAL) {
 		err = -EOPNOTSUPP;
 		goto free_ucmd;
 	}
@@ -1990,14 +2022,15 @@ static struct ib_flow *mlx5_ib_create_flow(struct ib_qp *qp,
 
 	mutex_lock(&dev->flow_db->lock);
 
-	ft_prio = get_flow_table(dev, flow_attr,
+	ft_prio = get_flow_table(dev, gvmi, flow_attr,
 				 is_egress ? MLX5_IB_FT_TX : MLX5_IB_FT_RX);
 	if (IS_ERR(ft_prio)) {
 		err = PTR_ERR(ft_prio);
 		goto unlock;
 	}
 	if (flow_attr->type == IB_FLOW_ATTR_SNIFFER) {
-		ft_prio_tx = get_flow_table(dev, flow_attr, MLX5_IB_FT_TX);
+		ft_prio_tx = get_flow_table(dev, gvmi, flow_attr,
+					    MLX5_IB_FT_TX);
 		if (IS_ERR(ft_prio_tx)) {
 			err = PTR_ERR(ft_prio_tx);
 			ft_prio_tx = NULL;
@@ -2097,11 +2130,13 @@ static int mlx5_ib_fill_transport_ns_info(struct mlx5_ib_dev *dev,
 }
 
 static struct mlx5_ib_flow_prio *
-_get_flow_table(struct mlx5_ib_dev *dev, u16 user_priority,
-		enum mlx5_flow_namespace_type ns_type,
+_get_flow_table(struct mlx5_ib_dev *dev, struct mlx5r_gvmi *gvmi,
+		u16 user_priority, enum mlx5_flow_namespace_type ns_type,
 		bool mcast, u32 ib_port)
 {
-	struct mlx5_core_dev *ft_mdev = dev->mdev;
+	struct mlx5r_gvmi *ft_gvmi = mlx5r_ft_gvmi(gvmi, ns_type);
+	struct mlx5r_gvmi_flow_db *ft_db = ft_gvmi->flow_db;
+	struct mlx5_core_dev *ft_mdev = ft_gvmi->mdev;
 	struct mlx5_flow_table_attr ft_attr = {};
 	struct mlx5_flow_namespace *ns = NULL;
 	struct mlx5_ib_flow_prio *prio = NULL;
@@ -2207,22 +2242,22 @@ _get_flow_table(struct mlx5_ib_dev *dev, u16 user_priority,
 		prio = &dev->flow_db->prios[priority];
 		break;
 	case MLX5_FLOW_NAMESPACE_EGRESS:
-		prio = &dev->flow_db->egress_prios[priority];
+		prio = &ft_db->egress_prios[priority];
 		break;
 	case MLX5_FLOW_NAMESPACE_FDB_BYPASS:
 		prio = &dev->flow_db->fdb[priority];
 		break;
 	case MLX5_FLOW_NAMESPACE_RDMA_RX:
-		prio = &dev->flow_db->rdma_rx[priority];
+		prio = &ft_db->rdma_rx[priority];
 		break;
 	case MLX5_FLOW_NAMESPACE_RDMA_TX:
-		prio = &dev->flow_db->rdma_tx[priority];
+		prio = &ft_db->rdma_tx[priority];
 		break;
 	case MLX5_FLOW_NAMESPACE_RDMA_TRANSPORT_RX:
-		prio = &dev->flow_db->rdma_transport_rx[priority][ib_port - 1];
+		prio = &ft_db->rdma_transport_rx[priority][ib_port - 1];
 		break;
 	case MLX5_FLOW_NAMESPACE_RDMA_TRANSPORT_TX:
-		prio = &dev->flow_db->rdma_transport_tx[priority][ib_port - 1];
+		prio = &ft_db->rdma_transport_tx[priority][ib_port - 1];
 		break;
 	case MLX5_FLOW_NAMESPACE_NIC_RX_CLASS:
 		prio = &dev->flow_db->nic_rx_class[priority][ib_port - 1];
@@ -2233,6 +2268,7 @@ _get_flow_table(struct mlx5_ib_dev *dev, u16 user_priority,
 	if (!prio)
 		return ERR_PTR(-EINVAL);
 
+	prio->gvmi = ft_gvmi;
 	if (prio->flow_table)
 		return prio;
 
@@ -2276,7 +2312,7 @@ _create_raw_flow_rule(struct mlx5_ib_dev *dev,
 	spec->match_criteria_enable = fs_matcher->match_criteria_enable;
 	spec->flow_context = *flow_context;
 
-	handler->rule = mlx5r_add_flow_rules(handler, gvmi, ft, spec,
+	handler->rule = mlx5r_add_flow_rules(handler, gvmi, ft_prio, spec,
 					     flow_act, dst, dst_num);
 
 	if (IS_ERR(handler->rule)) {
@@ -2362,7 +2398,7 @@ static struct mlx5_ib_flow_handler *raw_fs_rule_add(
 	mcast = raw_fs_is_multicast(fs_matcher, cmd_in);
 	mutex_lock(&dev->flow_db->lock);
 
-	ft_prio = _get_flow_table(dev, fs_matcher->priority,
+	ft_prio = _get_flow_table(dev, gvmi, fs_matcher->priority,
 				  fs_matcher->ns_type, mcast,
 				  fs_matcher->ib_port);
 	if (IS_ERR(ft_prio)) {
@@ -2399,7 +2435,14 @@ static struct mlx5_ib_flow_handler *raw_fs_rule_add(
 		dst_num++;
 	}
 
-	if (fs_matcher->ns_type != MLX5_FLOW_NAMESPACE_NIC_RX_CLASS &&
+	/* The table is on the primary, which can't use a slave's counter */
+	if (fs_matcher->ns_type == MLX5_FLOW_NAMESPACE_NIC_RX_CLASS &&
+	    mlx5r_sd_active(dev) && counter) {
+		err = -EOPNOTSUPP;
+		goto destroy_ft;
+	}
+
+	if (fs_matcher->ns_type == MLX5_FLOW_NAMESPACE_BYPASS &&
 	    !mlx5r_sd_flow_act_supported(dev, flow_act->action)) {
 		err = -EOPNOTSUPP;
 		goto destroy_ft;
@@ -2434,13 +2477,18 @@ unlock:
 
 static void destroy_flow_action_raw(struct mlx5_ib_flow_action *maction)
 {
+	struct mlx5_ib_ucontext *c =
+		to_mucontext(maction->ib_action.uobject->context);
+	struct mlx5_core_dev *mdev =
+		mlx5r_ft_gvmi(c->gvmi, maction->flow_action_raw.ns_type)->mdev;
+
 	switch (maction->flow_action_raw.sub_type) {
 	case MLX5_IB_FLOW_ACTION_MODIFY_HEADER:
-		mlx5_modify_header_dealloc(maction->flow_action_raw.dev->mdev,
+		mlx5_modify_header_dealloc(mdev,
 					   maction->flow_action_raw.modify_hdr);
 		break;
 	case MLX5_IB_FLOW_ACTION_PACKET_REFORMAT:
-		mlx5_packet_reformat_dealloc(maction->flow_action_raw.dev->mdev,
+		mlx5_packet_reformat_dealloc(mdev,
 					     maction->flow_action_raw.pkt_reformat);
 		break;
 	case MLX5_IB_FLOW_ACTION_DECAP:
@@ -2716,11 +2764,6 @@ static int UVERBS_HANDLER(MLX5_IB_METHOD_CREATE_FLOW)(
 	if (qp && ibqp_to_gvmi(qp) != gvmi)
 		return -EINVAL;
 
-	if (!mlx5r_gvmi_is_primary(gvmi) &&
-	    fs_matcher->ns_type != MLX5_FLOW_NAMESPACE_BYPASS &&
-	    fs_matcher->ns_type != MLX5_FLOW_NAMESPACE_NIC_RX_CLASS)
-		return -EOPNOTSUPP;
-
 	if (flags & MLX5_IB_ATTR_CREATE_FLOW_FLAGS_ALLOW)
 		flow_act.action |= MLX5_FLOW_CONTEXT_ACTION_ALLOW;
 
@@ -2779,7 +2822,8 @@ static int UVERBS_HANDLER(MLX5_IB_METHOD_CREATE_FLOW)(
 		struct mlx5_ib_flow_action *maction =
 			to_mflow_act(arr_flow_actions[i]->object);
 
-		ret = parse_flow_flow_action(maction, false, &flow_act);
+		ret = parse_flow_flow_action(maction, fs_matcher->ns_type,
+					     &flow_act);
 		if (ret)
 			goto err_out;
 		flow_resources_add(uflow_res, IB_FLOW_SPEC_ACTION_HANDLE,
@@ -2840,7 +2884,7 @@ static int steering_anchor_create_ft(struct mlx5_ib_dev *dev,
 	if (ft_prio->anchor.ft)
 		return 0;
 
-	ns = mlx5_get_flow_namespace(dev->mdev, ns_type);
+	ns = mlx5_get_flow_namespace(ft_prio->gvmi->mdev, ns_type);
 	if (!ns)
 		return -EOPNOTSUPP;
 
@@ -3065,11 +3109,9 @@ steering_anchor_create_sd_goto_fts(struct mlx5_ib_dev *dev,
 	struct mlx5r_gvmi *gvmi;
 	int i, err;
 
-	if (ns_type != MLX5_FLOW_NAMESPACE_BYPASS)
-		return 0;
-
 	mlx5r_for_each_gvmi(dev, gvmi, i) {
-		if (mlx5r_gvmi_is_primary(gvmi))
+		if (gvmi == ft_prio->gvmi ||
+		    mlx5r_ft_gvmi(gvmi, ns_type) != ft_prio->gvmi)
 			continue;
 		err = steering_anchor_create_sd_goto_ft(ft_prio, gvmi, ns_type);
 		if (err)
@@ -3160,13 +3202,19 @@ static void fs_cleanup_anchor(struct mlx5_ib_flow_prio *prio,
 
 void mlx5_ib_fs_cleanup_anchor(struct mlx5_ib_dev *dev)
 {
+	struct mlx5r_gvmi *gvmi;
+	int i;
+
 	fs_cleanup_anchor(dev->flow_db->prios, MLX5_IB_NUM_FLOW_FT);
-	fs_cleanup_anchor(dev->flow_db->egress_prios, MLX5_IB_NUM_FLOW_FT);
 	fs_cleanup_anchor(dev->flow_db->sniffer, MLX5_IB_NUM_SNIFFER_FTS);
 	fs_cleanup_anchor(dev->flow_db->egress, MLX5_IB_NUM_EGRESS_FTS);
 	fs_cleanup_anchor(dev->flow_db->fdb, MLX5_IB_NUM_FDB_FTS);
-	fs_cleanup_anchor(dev->flow_db->rdma_rx, MLX5_IB_NUM_FLOW_FT);
-	fs_cleanup_anchor(dev->flow_db->rdma_tx, MLX5_IB_NUM_FLOW_FT);
+	mlx5r_for_each_gvmi(dev, gvmi, i) {
+		fs_cleanup_anchor(gvmi->flow_db->egress_prios,
+				  MLX5_IB_NUM_FLOW_FT);
+		fs_cleanup_anchor(gvmi->flow_db->rdma_rx, MLX5_IB_NUM_FLOW_FT);
+		fs_cleanup_anchor(gvmi->flow_db->rdma_tx, MLX5_IB_NUM_FLOW_FT);
+	}
 }
 
 static int mlx5_ib_matcher_ns(struct uverbs_attr_bundle *attrs,
@@ -3339,17 +3387,13 @@ static int UVERBS_HANDLER(MLX5_IB_METHOD_STEERING_ANCHOR_CREATE)(
 	if (priority > MLX5_IB_FLOW_LAST_PRIO)
 		return -EINVAL;
 
-	if (!mlx5r_gvmi_is_primary(gvmi) &&
-	    ns_type != MLX5_FLOW_NAMESPACE_BYPASS)
-		return -EOPNOTSUPP;
-
 	obj = kzalloc_obj(*obj);
 	if (!obj)
 		return -ENOMEM;
 
 	mutex_lock(&dev->flow_db->lock);
 
-	ft_prio = _get_flow_table(dev, priority, ns_type, 0, 0);
+	ft_prio = _get_flow_table(dev, gvmi, priority, ns_type, 0, 0);
 	if (IS_ERR(ft_prio)) {
 		err = PTR_ERR(ft_prio);
 		goto free_obj;
@@ -3366,7 +3410,7 @@ static int UVERBS_HANDLER(MLX5_IB_METHOD_STEERING_ANCHOR_CREATE)(
 	ft_prio->anchor.rule_goto_table_ref++;
 
 	ft = ft_prio->anchor.ft;
-	if (!mlx5r_gvmi_is_primary(gvmi))
+	if (ft_prio->gvmi != gvmi)
 		ft = ft_prio->anchor.sd_goto_ft[mlx5r_gvmi_idx(gvmi)];
 
 	ft_id = mlx5_flow_table_id(ft);
@@ -3398,12 +3442,13 @@ free_obj:
 }
 
 static struct ib_flow_action *
-mlx5_ib_create_modify_header(struct mlx5_ib_dev *dev,
+mlx5_ib_create_modify_header(struct mlx5_ib_ucontext *c,
 			     enum mlx5_ib_uapi_flow_table_type ft_type,
 			     u8 num_actions, void *in)
 {
 	enum mlx5_flow_namespace_type namespace;
 	struct mlx5_ib_flow_action *maction;
+	struct mlx5_core_dev *mdev;
 	int ret;
 
 	ret = mlx5_ib_ft_type_to_namespace(ft_type, &namespace);
@@ -3414,8 +3459,9 @@ mlx5_ib_create_modify_header(struct mlx5_ib_dev *dev,
 	if (!maction)
 		return ERR_PTR(-ENOMEM);
 
+	mdev = mlx5r_ft_gvmi(c->gvmi, namespace)->mdev;
 	maction->flow_action_raw.modify_hdr =
-		mlx5_modify_header_alloc(dev->mdev, namespace, num_actions, in);
+		mlx5_modify_header_alloc(mdev, namespace, num_actions, in);
 
 	if (IS_ERR(maction->flow_action_raw.modify_hdr)) {
 		ret = PTR_ERR(maction->flow_action_raw.modify_hdr);
@@ -3424,7 +3470,7 @@ mlx5_ib_create_modify_header(struct mlx5_ib_dev *dev,
 	}
 	maction->flow_action_raw.sub_type =
 		MLX5_IB_FLOW_ACTION_MODIFY_HEADER;
-	maction->flow_action_raw.dev = dev;
+	maction->flow_action_raw.ns_type = namespace;
 
 	return &maction->ib_action;
 }
@@ -3446,6 +3492,7 @@ static int UVERBS_HANDLER(MLX5_IB_METHOD_FLOW_ACTION_CREATE_MODIFY_HEADER)(
 {
 	struct ib_uobject *uobj = uverbs_attr_get_uobject(
 		attrs, MLX5_IB_ATTR_CREATE_MODIFY_HEADER_HANDLE);
+	struct mlx5_ib_ucontext *c = to_mucontext(uobj->context);
 	struct mlx5_ib_dev *dev = udata_to_dev(&attrs->driver_udata);
 	enum mlx5_ib_uapi_flow_table_type ft_type;
 	struct ib_flow_action *action;
@@ -3469,7 +3516,7 @@ static int UVERBS_HANDLER(MLX5_IB_METHOD_FLOW_ACTION_CREATE_MODIFY_HEADER)(
 			       MLX5_IB_ATTR_CREATE_MODIFY_HEADER_FT_TYPE);
 	if (ret)
 		return ret;
-	action = mlx5_ib_create_modify_header(dev, ft_type, num_actions, in);
+	action = mlx5_ib_create_modify_header(c, ft_type, num_actions, in);
 	if (IS_ERR(action))
 		return PTR_ERR(action);
 
@@ -3530,13 +3577,14 @@ static int mlx5_ib_dv_to_prm_packet_reforamt_type(u8 dv_prt, u8 *prm_prt)
 }
 
 static int mlx5_ib_flow_action_create_packet_reformat_ctx(
-	struct mlx5_ib_dev *dev,
+	struct mlx5_ib_ucontext *c,
 	struct mlx5_ib_flow_action *maction,
 	u8 ft_type, u8 dv_prt,
 	void *in, size_t len)
 {
 	struct mlx5_pkt_reformat_params reformat_params;
 	enum mlx5_flow_namespace_type namespace;
+	struct mlx5_core_dev *mdev;
 	u8 prm_prt;
 	int ret;
 
@@ -3552,9 +3600,9 @@ static int mlx5_ib_flow_action_create_packet_reformat_ctx(
 	reformat_params.type = prm_prt;
 	reformat_params.size = len;
 	reformat_params.data = in;
+	mdev = mlx5r_ft_gvmi(c->gvmi, namespace)->mdev;
 	maction->flow_action_raw.pkt_reformat =
-		mlx5_packet_reformat_alloc(dev->mdev, &reformat_params,
-					   namespace);
+		mlx5_packet_reformat_alloc(mdev, &reformat_params, namespace);
 	if (IS_ERR(maction->flow_action_raw.pkt_reformat)) {
 		ret = PTR_ERR(maction->flow_action_raw.pkt_reformat);
 		return ret;
@@ -3562,7 +3610,7 @@ static int mlx5_ib_flow_action_create_packet_reformat_ctx(
 
 	maction->flow_action_raw.sub_type =
 		MLX5_IB_FLOW_ACTION_PACKET_REFORMAT;
-	maction->flow_action_raw.dev = dev;
+	maction->flow_action_raw.ns_type = namespace;
 
 	return 0;
 }
@@ -3572,6 +3620,7 @@ static int UVERBS_HANDLER(MLX5_IB_METHOD_FLOW_ACTION_CREATE_PACKET_REFORMAT)(
 {
 	struct ib_uobject *uobj = uverbs_attr_get_uobject(attrs,
 		MLX5_IB_ATTR_CREATE_PACKET_REFORMAT_HANDLE);
+	struct mlx5_ib_ucontext *c = to_mucontext(uobj->context);
 	struct mlx5_ib_dev *dev = udata_to_dev(&attrs->driver_udata);
 	enum mlx5_ib_uapi_flow_action_packet_reformat_type dv_prt;
 	enum mlx5_ib_uapi_flow_table_type ft_type;
@@ -3599,7 +3648,7 @@ static int UVERBS_HANDLER(MLX5_IB_METHOD_FLOW_ACTION_CREATE_PACKET_REFORMAT)(
 	    MLX5_IB_UAPI_FLOW_ACTION_PACKET_REFORMAT_TYPE_L2_TUNNEL_TO_L2) {
 		maction->flow_action_raw.sub_type =
 			MLX5_IB_FLOW_ACTION_DECAP;
-		maction->flow_action_raw.dev = dev;
+		maction->flow_action_raw.ns_type = MLX5_FLOW_NAMESPACE_BYPASS;
 	} else {
 		void *in;
 		int len;
@@ -3614,7 +3663,7 @@ static int UVERBS_HANDLER(MLX5_IB_METHOD_FLOW_ACTION_CREATE_PACKET_REFORMAT)(
 		len = uverbs_attr_get_len(attrs,
 			MLX5_IB_ATTR_CREATE_PACKET_REFORMAT_DATA_BUF);
 
-		ret = mlx5_ib_flow_action_create_packet_reformat_ctx(dev,
+		ret = mlx5_ib_flow_action_create_packet_reformat_ctx(c,
 			maction, ft_type, dv_prt, in, len);
 		if (ret)
 			goto free_maction;
@@ -3810,7 +3859,7 @@ static const struct ib_device_ops flow_ops = {
 int mlx5_ib_fs_init(struct mlx5_ib_dev *dev)
 {
 	struct mlx5r_gvmi *gvmi;
-	int g, i, j, k;
+	int g, i, k;
 
 	dev->flow_db = kzalloc_obj(*dev->flow_db);
 
@@ -3821,20 +3870,17 @@ int mlx5_ib_fs_init(struct mlx5_ib_dev *dev)
 		gvmi->flow_db = kzalloc_obj(*gvmi->flow_db);
 		if (!gvmi->flow_db)
 			goto free_gvmi_flow_db;
-	}
-
-	for (i = 0; i < MLX5_RDMA_TRANSPORT_BYPASS_PRIO; i++) {
-		dev->flow_db->rdma_transport_rx[i] =
-			kzalloc_objs(struct mlx5_ib_flow_prio, dev->num_ports);
-		if (!dev->flow_db->rdma_transport_rx[i])
-			goto free_rdma_transport_rx;
-	}
-
-	for (j = 0; j < MLX5_RDMA_TRANSPORT_BYPASS_PRIO; j++) {
-		dev->flow_db->rdma_transport_tx[j] =
-			kzalloc_objs(struct mlx5_ib_flow_prio, dev->num_ports);
-		if (!dev->flow_db->rdma_transport_tx[j])
-			goto free_rdma_transport_tx;
+		for (i = 0; i < MLX5_RDMA_TRANSPORT_BYPASS_PRIO; i++) {
+			gvmi->flow_db->rdma_transport_rx[i] =
+				kzalloc_objs(struct mlx5_ib_flow_prio,
+					     dev->num_ports);
+			gvmi->flow_db->rdma_transport_tx[i] =
+				kzalloc_objs(struct mlx5_ib_flow_prio,
+					     dev->num_ports);
+			if (!gvmi->flow_db->rdma_transport_rx[i] ||
+			    !gvmi->flow_db->rdma_transport_tx[i])
+				goto free_gvmi_flow_db;
+		}
 	}
 
 	for (k = 0; k < MLX5_RDMA_TRANSPORT_BYPASS_PRIO; k++) {
@@ -3852,12 +3898,6 @@ int mlx5_ib_fs_init(struct mlx5_ib_dev *dev)
 free_nic_rx_class:
 	while (k--)
 		kfree(dev->flow_db->nic_rx_class[k]);
-free_rdma_transport_tx:
-	while (j--)
-		kfree(dev->flow_db->rdma_transport_tx[j]);
-free_rdma_transport_rx:
-	while (i--)
-		kfree(dev->flow_db->rdma_transport_rx[i]);
 free_gvmi_flow_db:
 	mlx5r_fs_free_gvmi_flow_db(dev);
 	kfree(dev->flow_db);

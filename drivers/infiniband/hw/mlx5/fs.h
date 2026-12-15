@@ -14,9 +14,15 @@ void mlx5_ib_fs_cleanup_anchor(struct mlx5_ib_dev *dev);
 static inline void mlx5r_fs_free_gvmi_flow_db(struct mlx5_ib_dev *dev)
 {
 	struct mlx5r_gvmi *gvmi;
-	int i;
+	int i, j;
 
-	mlx5r_for_each_gvmi(dev, gvmi, i) {
+	mlx5r_for_each_gvmi(dev, gvmi, j) {
+		if (!gvmi->flow_db)
+			continue;
+		for (i = 0; i < MLX5_RDMA_TRANSPORT_BYPASS_PRIO; i++) {
+			kfree(gvmi->flow_db->rdma_transport_tx[i]);
+			kfree(gvmi->flow_db->rdma_transport_rx[i]);
+		}
 		kfree(gvmi->flow_db);
 		gvmi->flow_db = NULL;
 	}
@@ -38,10 +44,6 @@ static inline void mlx5_ib_fs_cleanup(struct mlx5_ib_dev *dev)
 	 * is a safe assumption that all references are gone.
 	 */
 	mlx5_ib_fs_cleanup_anchor(dev);
-	for (i = 0; i < MLX5_RDMA_TRANSPORT_BYPASS_PRIO; i++)
-		kfree(dev->flow_db->rdma_transport_tx[i]);
-	for (i = 0; i < MLX5_RDMA_TRANSPORT_BYPASS_PRIO; i++)
-		kfree(dev->flow_db->rdma_transport_rx[i]);
 	for (i = 0; i < MLX5_RDMA_TRANSPORT_BYPASS_PRIO; i++)
 		kfree(dev->flow_db->nic_rx_class[i]);
 	mlx5r_fs_free_gvmi_flow_db(dev);
