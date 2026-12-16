@@ -691,6 +691,8 @@ static void irq_pools_destroy(struct mlx5_irq_table *table)
 	if (table->sf_ctrl_pool) {
 		irq_pool_free(table->sf_comp_pool);
 		irq_pool_free(table->sf_ctrl_pool);
+		table->sf_comp_pool = NULL;
+		table->sf_ctrl_pool = NULL;
 	}
 	irq_pool_free(table->pcif_pool);
 }
