@@ -617,8 +617,7 @@ static void irq_pool_free(struct mlx5_irq_pool *pool)
 	kvfree(pool);
 }
 
-static int irq_pools_init(struct mlx5_core_dev *dev, int sf_vec, int pcif_vec,
-			  bool dynamic_vec)
+static int irq_pools_init(struct mlx5_core_dev *dev, int sf_vec, int pcif_vec)
 {
 	struct mlx5_irq_table *table = dev->priv.irq_table;
 	int sf_vec_available = sf_vec;
@@ -642,7 +641,7 @@ static int irq_pools_init(struct mlx5_core_dev *dev, int sf_vec, int pcif_vec,
 	num_sf_ctrl = DIV_ROUND_UP(mlx5_sf_max_functions(dev),
 				   MLX5_SFS_PER_CTRL_IRQ);
 	num_sf_ctrl = min_t(int, MLX5_IRQ_CTRL_SF_MAX, num_sf_ctrl);
-	if (!dynamic_vec && (num_sf_ctrl + 1) > sf_vec_available) {
+	if ((num_sf_ctrl + 1) > sf_vec_available) {
 		mlx5_core_dbg(dev,
 			      "Not enough IRQs for SFs control and completion pool, required=%d avail=%d\n",
 			      num_sf_ctrl + 1, sf_vec_available);
@@ -786,7 +785,7 @@ int mlx5_irq_table_create(struct mlx5_core_dev *dev)
 		total_vec = min_t(int, n, total_vec);
 	}
 
-	err = irq_pools_init(dev, total_vec - pcif_vec, pcif_vec, dynamic_vec);
+	err = irq_pools_init(dev, total_vec - pcif_vec, pcif_vec);
 	if (err)
 		pci_free_irq_vectors(dev->pdev);
 
