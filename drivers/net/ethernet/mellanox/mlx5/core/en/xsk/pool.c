@@ -5,6 +5,7 @@
 #include "pool.h"
 #include "setup.h"
 #include "en/params.h"
+#include "en/health.h"
 
 static int mlx5e_xsk_map_pool(struct mlx5_core_dev *mdev,
 			      struct xsk_buff_pool *pool)
@@ -142,8 +143,13 @@ static int mlx5e_xsk_enable_locked(struct mlx5e_priv *priv,
 
 	mlx5e_rx_res_xsk_update(priv->rx_res, &priv->channels, ix, true);
 
+	/* ICOSQ recovery frees RX descriptors and activates the RQ. Suspend
+	 * the recovery to avoid it in the middle of the flush.
+	 */
+	mlx5e_reporter_icosq_suspend_recovery(c);
 	mlx5e_deactivate_rq(&c->rq);
 	mlx5e_flush_rq(&c->rq, MLX5_RQC_STATE_RDY);
+	mlx5e_reporter_icosq_resume_recovery(c);
 
 	kvfree(cparam);
 
@@ -192,7 +198,12 @@ static int mlx5e_xsk_disable_locked(struct mlx5e_priv *priv, u16 ix)
 
 	c = priv->channels.c[ix];
 
+	/* ICOSQ recovery deactivates RQs. Suspend the recovery so that the
+	 * RQ is not activated in the middle of it.
+	 */
+	mlx5e_reporter_icosq_suspend_recovery(c);
 	mlx5e_activate_rq(&c->rq);
+	mlx5e_reporter_icosq_resume_recovery(c);
 	mlx5e_trigger_napi_async_icosq(c);
 	mlx5e_wait_for_min_rx_wqes(&c->rq, MLX5E_RQ_WQES_TIMEOUT);
 
