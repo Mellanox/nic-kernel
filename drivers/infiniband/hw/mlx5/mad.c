@@ -73,37 +73,45 @@ static int mlx5_MAD_IFC(struct mlx5_ib_dev *dev, int ignore_mkey,
 				port);
 }
 
-static void pma_cnt_ext_assign(struct ib_pma_portcounters_ext *pma_cnt_ext,
-			       void *out)
+static void pma_cnt_ext_add(struct ib_pma_portcounters_ext *pma_cnt_ext,
+			    void *out)
 {
+#define MLX5_GET_CNT(p, cntr)	\
+	MLX5_GET64(query_vport_counter_out, p, cntr)
 #define MLX5_SUM_CNT(p, cntr1, cntr2)	\
-	(MLX5_GET64(query_vport_counter_out, p, cntr1) + \
-	MLX5_GET64(query_vport_counter_out, p, cntr2))
+	(MLX5_GET_CNT(p, cntr1) + MLX5_GET_CNT(p, cntr2))
 
-	pma_cnt_ext->port_xmit_data =
-		cpu_to_be64(MLX5_SUM_CNT(out, transmitted_ib_unicast.octets,
-					 transmitted_ib_multicast.octets) >> 2);
-	pma_cnt_ext->port_rcv_data =
-		cpu_to_be64(MLX5_SUM_CNT(out, received_ib_unicast.octets,
-					 received_ib_multicast.octets) >> 2);
-	pma_cnt_ext->port_xmit_packets =
-		cpu_to_be64(MLX5_SUM_CNT(out, transmitted_ib_unicast.packets,
-					 transmitted_ib_multicast.packets));
-	pma_cnt_ext->port_rcv_packets =
-		cpu_to_be64(MLX5_SUM_CNT(out, received_ib_unicast.packets,
-					 received_ib_multicast.packets));
-	pma_cnt_ext->port_unicast_xmit_packets =
-		MLX5_GET64_BE(query_vport_counter_out,
-			      out, transmitted_ib_unicast.packets);
-	pma_cnt_ext->port_unicast_rcv_packets =
-		MLX5_GET64_BE(query_vport_counter_out,
-			      out, received_ib_unicast.packets);
-	pma_cnt_ext->port_multicast_xmit_packets =
-		MLX5_GET64_BE(query_vport_counter_out,
-			      out, transmitted_ib_multicast.packets);
-	pma_cnt_ext->port_multicast_rcv_packets =
-		MLX5_GET64_BE(query_vport_counter_out,
-			      out, received_ib_multicast.packets);
+	be64_add_cpu(&pma_cnt_ext->port_xmit_data,
+		     MLX5_SUM_CNT(out, transmitted_ib_unicast.octets,
+				  transmitted_ib_multicast.octets) >> 2);
+	be64_add_cpu(&pma_cnt_ext->port_rcv_data,
+		     MLX5_SUM_CNT(out, received_ib_unicast.octets,
+				  received_ib_multicast.octets) >> 2);
+	be64_add_cpu(&pma_cnt_ext->port_xmit_packets,
+		     MLX5_SUM_CNT(out, transmitted_ib_unicast.packets,
+				  transmitted_ib_multicast.packets));
+	be64_add_cpu(&pma_cnt_ext->port_rcv_packets,
+		     MLX5_SUM_CNT(out, received_ib_unicast.packets,
+				  received_ib_multicast.packets));
+	be64_add_cpu(&pma_cnt_ext->port_unicast_xmit_packets,
+		     MLX5_GET_CNT(out, transmitted_ib_unicast.packets));
+	be64_add_cpu(&pma_cnt_ext->port_unicast_rcv_packets,
+		     MLX5_GET_CNT(out, received_ib_unicast.packets));
+	be64_add_cpu(&pma_cnt_ext->port_multicast_xmit_packets,
+		     MLX5_GET_CNT(out, transmitted_ib_multicast.packets));
+	be64_add_cpu(&pma_cnt_ext->port_multicast_rcv_packets,
+		     MLX5_GET_CNT(out, received_ib_multicast.packets));
+}
+
+static int pma_cnt_ext_query(struct mlx5_core_dev *mdev, u32 port_num,
+			     void *out, struct ib_pma_portcounters_ext *cnt)
+{
+	int err;
+
+	err = mlx5_core_query_vport_counter(mdev, 0, 0, port_num, out);
+	if (!err)
+		pma_cnt_ext_add(cnt, out);
+	return err;
 }
 
 static void pma_cnt_assign(struct ib_pma_portcounters *pma_cnt,
@@ -178,7 +186,7 @@ static void pma_cnt_ext_assign_ppcnt(struct ib_pma_portcounters_ext *cnt_ext,
 		cpu_to_be64(MLX5_GET_EXT_CNTR(port_multicast_rcv_pkts));
 }
 
-static int query_ib_ppcnt(struct mlx5_core_dev *dev, u8 port_num, u8 plane_num,
+static int query_ib_ppcnt(struct mlx5_core_dev *mdev, u8 port_num, u8 plane_num,
 			  void *out, size_t sz, bool ext)
 {
 	u32 *in;
@@ -199,7 +207,7 @@ static int query_ib_ppcnt(struct mlx5_core_dev *dev, u8 port_num, u8 plane_num,
 	else
 		MLX5_SET(ppcnt_reg, in, grp,
 			 MLX5_INFINIBAND_PORT_COUNTERS_GROUP);
-	err = mlx5_core_access_reg(dev, in, sz, out,
+	err = mlx5_core_access_reg(mdev, in, sz, out,
 				   sz, MLX5_REG_PPCNT, 0, 0);
 
 	kvfree(in);
@@ -210,10 +218,11 @@ static int process_pma_cmd(struct mlx5_ib_dev *dev, u32 port_num,
 			   const struct ib_mad *in_mad, struct ib_mad *out_mad)
 {
 	struct mlx5_core_dev *mdev;
+	struct mlx5r_gvmi *gvmi;
 	bool native_port = true;
 	u32 mdev_port_num;
 	void *out_cnt;
-	int err;
+	int err, i;
 
 	mdev = mlx5_ib_get_native_port_mdev(dev, port_num, &mdev_port_num);
 	if (!mdev) {
@@ -222,14 +231,14 @@ static int process_pma_cmd(struct mlx5_ib_dev *dev, u32 port_num,
 		 * PF device.
 		 */
 		native_port = false;
-		mdev = dev->mdev;
+		mdev = mlx5r_primary_mdev(dev);
 		mdev_port_num = 1;
 	}
-	if (MLX5_CAP_GEN(dev->mdev, num_ports) == 1 &&
+	if (MLX5_CAP_GEN(mlx5r_primary_mdev(dev), num_ports) == 1 &&
 	    !mlx5_core_mp_enabled(mdev) &&
 	    dev->ib_dev.type != RDMA_DEVICE_TYPE_SMI) {
 		/* set local port to one for Function-Per-Port HCA. */
-		mdev = dev->mdev;
+		mdev = mlx5r_primary_mdev(dev);
 		mdev_port_num = 1;
 	}
 
@@ -255,17 +264,23 @@ static int process_pma_cmd(struct mlx5_ib_dev *dev, u32 port_num,
 			goto done;
 		}
 
+		memset(pma_cnt_ext, 0, sizeof(*pma_cnt_ext));
 		if (dev->ib_dev.type == RDMA_DEVICE_TYPE_SMI) {
 			err = query_ib_ppcnt(mdev, mdev_port_num,
 					     port_num, out_cnt, sz, 1);
 			if (!err)
 				pma_cnt_ext_assign_ppcnt(pma_cnt_ext, out_cnt);
+		} else if (mlx5_core_mp_enabled(mdev)) {
+			err = pma_cnt_ext_query(mdev, mdev_port_num, out_cnt,
+						pma_cnt_ext);
 		} else {
-			err = mlx5_core_query_vport_counter(mdev, 0, 0,
-							    mdev_port_num,
-							    out_cnt);
-			if (!err)
-				pma_cnt_ext_assign(pma_cnt_ext, out_cnt);
+			mlx5r_for_each_gvmi(dev, gvmi, i) {
+				err = pma_cnt_ext_query(gvmi->mdev,
+							mdev_port_num, out_cnt,
+							pma_cnt_ext);
+				if (err)
+					break;
+			}
 		}
 	} else {
 		struct ib_pma_portcounters *pma_cnt =
@@ -302,7 +317,7 @@ int mlx5_ib_process_mad(struct ib_device *ibdev, int mad_flags, u32 port_num,
 			const struct ib_mad *in, struct ib_mad *out,
 			size_t *out_mad_size, u16 *out_mad_pkey_index)
 {
-	struct mlx5_ib_dev *dev = to_mdev(ibdev);
+	struct mlx5_ib_dev *dev = to_dev(ibdev);
 	u8 mgmt_class = in->mad_hdr.mgmt_class;
 	u8 method = in->mad_hdr.method;
 	u16 slid;
@@ -328,7 +343,7 @@ int mlx5_ib_process_mad(struct ib_device *ibdev, int mad_flags, u32 port_num,
 			return IB_MAD_RESULT_SUCCESS;
 	} break;
 	case IB_MGMT_CLASS_PERF_MGMT:
-		if (MLX5_CAP_GEN(dev->mdev, vport_counters) &&
+		if (MLX5_CAP_GEN(mlx5r_primary_mdev(dev), vport_counters) &&
 		    method == IB_MGMT_METHOD_GET)
 			return process_pma_cmd(dev, port_num, in, out);
 		fallthrough;
@@ -343,7 +358,7 @@ int mlx5_ib_process_mad(struct ib_device *ibdev, int mad_flags, u32 port_num,
 		return IB_MAD_RESULT_SUCCESS;
 	}
 
-	err = mlx5_MAD_IFC(to_mdev(ibdev), mad_flags & IB_MAD_IGNORE_MKEY,
+	err = mlx5_MAD_IFC(to_dev(ibdev), mad_flags & IB_MAD_IGNORE_MKEY,
 			   mad_flags & IB_MAD_IGNORE_BKEY, port_num, in_wc,
 			   in_grh, in, out);
 	if (err)
@@ -402,7 +417,7 @@ static int mlx5_query_mad_ifc_smp_attr_node_info(struct ib_device *ibdev,
 	ib_init_query_mad(in_mad);
 	in_mad->attr_id = IB_SMP_ATTR_NODE_INFO;
 
-	err = mlx5_MAD_IFC(to_mdev(ibdev), 1, 1, 1, NULL, NULL, in_mad,
+	err = mlx5_MAD_IFC(to_dev(ibdev), 1, 1, 1, NULL, NULL, in_mad,
 			   out_mad);
 
 	kfree(in_mad);
@@ -541,7 +556,7 @@ int mlx5_query_mad_ifc_pkey(struct ib_device *ibdev, u32 port, u16 index,
 	in_mad->attr_id  = IB_SMP_ATTR_PKEY_TABLE;
 	in_mad->attr_mod = cpu_to_be32(index / 32);
 
-	err = mlx5_MAD_IFC(to_mdev(ibdev), 1, 1, port, NULL, NULL, in_mad,
+	err = mlx5_MAD_IFC(to_dev(ibdev), 1, 1, port, NULL, NULL, in_mad,
 			   out_mad);
 	if (err)
 		goto out;
@@ -570,7 +585,7 @@ int mlx5_query_mad_ifc_gids(struct ib_device *ibdev, u32 port, int index,
 	in_mad->attr_id  = IB_SMP_ATTR_PORT_INFO;
 	in_mad->attr_mod = cpu_to_be32(port);
 
-	err = mlx5_MAD_IFC(to_mdev(ibdev), 1, 1, port, NULL, NULL, in_mad,
+	err = mlx5_MAD_IFC(to_dev(ibdev), 1, 1, port, NULL, NULL, in_mad,
 			   out_mad);
 	if (err)
 		goto out;
@@ -581,7 +596,7 @@ int mlx5_query_mad_ifc_gids(struct ib_device *ibdev, u32 port, int index,
 	in_mad->attr_id  = IB_SMP_ATTR_GUID_INFO;
 	in_mad->attr_mod = cpu_to_be32(index / 8);
 
-	err = mlx5_MAD_IFC(to_mdev(ibdev), 1, 1, port, NULL, NULL, in_mad,
+	err = mlx5_MAD_IFC(to_dev(ibdev), 1, 1, port, NULL, NULL, in_mad,
 			   out_mad);
 	if (err)
 		goto out;
@@ -597,8 +612,8 @@ out:
 int mlx5_query_mad_ifc_port(struct ib_device *ibdev, u32 port,
 			    struct ib_port_attr *props)
 {
-	struct mlx5_ib_dev *dev = to_mdev(ibdev);
-	struct mlx5_core_dev *mdev = dev->mdev;
+	struct mlx5_ib_dev *dev = to_dev(ibdev);
+	struct mlx5_core_dev *mdev = mlx5r_primary_mdev(dev);
 	struct ib_smp *in_mad;
 	struct ib_smp *out_mad;
 	int ext_active_speed;
@@ -629,7 +644,7 @@ int mlx5_query_mad_ifc_port(struct ib_device *ibdev, u32 port,
 	props->phys_state	= out_mad->data[33] >> 4;
 	props->port_cap_flags	= be32_to_cpup((__be32 *)(out_mad->data + 20));
 	props->gid_tbl_len	= out_mad->data[50];
-	props->max_msg_sz	= 1 << MLX5_CAP_GEN(mdev, log_max_msg);
+	props->max_msg_sz	= MLX5_CAP_GEN_LOGSZ_U32(mdev, log_max_msg);
 	props->pkey_tbl_len	= dev->pkey_table_len;
 	props->bad_pkey_cntr	= be16_to_cpup((__be16 *)(out_mad->data + 46));
 	props->qkey_viol_cntr	= be16_to_cpup((__be16 *)(out_mad->data + 48));

@@ -92,7 +92,8 @@ static void destroy_all_handles_in_queue(struct ib_device *device,
 	u32 count;
 
 	while (pop_frmr_handles_page(pool, queue, &page, &count)) {
-		pools->pool_ops->destroy_frmrs(device, page->handles, count);
+		pools->pool_ops->destroy_frmrs(device, &pool->key,
+					       page->handles, count);
 		kfree(page);
 	}
 }
@@ -165,7 +166,8 @@ static bool age_pinned_pool(struct ib_device *device, struct ib_frmr_pool *pool)
 	spin_unlock(&pool->lock);
 
 	if (destroyed)
-		pools->pool_ops->destroy_frmrs(device, handles, destroyed);
+		pools->pool_ops->destroy_frmrs(device, &pool->key, handles,
+					       destroyed);
 	kfree(handles);
 	return has_work;
 }
@@ -467,8 +469,8 @@ int ib_frmr_pools_set_pinned(struct ib_device *device, struct ib_frmr_key *key,
 
 	if (ret) {
 		/* Destroy handles created but never pushed to the pool. */
-		pools->pool_ops->destroy_frmrs(device, &handles[i],
-				needed_handles - i);
+		pools->pool_ops->destroy_frmrs(device, &pool->key, &handles[i],
+					       needed_handles - i);
 	}
 
 	kfree(handles);
@@ -568,7 +570,8 @@ void ib_frmr_pool_push(struct ib_device *device, struct ib_mr *mr)
 	spin_unlock(&pool->lock);
 
 	if (ret) {
-		pools->pool_ops->destroy_frmrs(device, &mr->frmr.handle, 1);
+		pools->pool_ops->destroy_frmrs(device, &pool->key,
+					       &mr->frmr.handle, 1);
 		return;
 	}
 
