@@ -41,6 +41,7 @@ struct mlx5_devcom_comp {
 	bool ready;
 	struct rw_semaphore sem;
 	struct lock_class_key lock_key;
+	struct ida index_ida;
 };
 
 struct mlx5_devcom_comp_dev {
@@ -48,6 +49,7 @@ struct mlx5_devcom_comp_dev {
 	struct mlx5_devcom_comp *comp;
 	struct mlx5_devcom_dev *devc;
 	void __rcu *data;
+	int index;
 	struct kref ref;
 };
 
@@ -141,6 +143,7 @@ mlx5_devcom_comp_alloc(u64 id, const struct mlx5_devcom_match_attr *attr,
 	lockdep_set_class(&comp->sem, &comp->lock_key);
 	kref_init(&comp->ref);
 	INIT_LIST_HEAD(&comp->comp_dev_list_head);
+	ida_init(&comp->index_ida);
 
 	return comp;
 }
@@ -154,6 +157,7 @@ mlx5_devcom_comp_release(struct kref *ref)
 	list_del(&comp->comp_list);
 	mutex_unlock(&comp_list_lock);
 	lockdep_unregister_key(&comp->lock_key);
+	ida_destroy(&comp->index_ida);
 	kfree(comp);
 }
 
@@ -167,6 +171,12 @@ devcom_alloc_comp_dev(struct mlx5_devcom_dev *devc,
 	devcom = kzalloc_obj(*devcom);
 	if (!devcom)
 		return NULL;
+
+	devcom->index = ida_alloc(&comp->index_ida, GFP_KERNEL);
+	if (devcom->index < 0) {
+		kfree(devcom);
+		return NULL;
+	}
 
 	kref_get(&devc->ref);
 	devcom->devc = devc;
@@ -205,6 +215,7 @@ devcom_free_comp_dev(struct mlx5_devcom_comp_dev *devcom)
 	WRITE_ONCE(comp->nr_devs, comp->nr_devs - 1);
 	up_write(&comp->sem);
 
+	ida_free(&comp->index_ida, devcom->index);
 	kref_put(&devcom->devc->ref, mlx5_devcom_dev_release);
 	devcom->devc = NULL;
 	RCU_INIT_POINTER(devcom->data, NULL);
@@ -324,6 +335,14 @@ int mlx5_devcom_comp_get_size(struct mlx5_devcom_comp_dev *devcom)
 	struct mlx5_devcom_comp *comp = devcom->comp;
 
 	return READ_ONCE(comp->nr_devs);
+}
+
+int mlx5_devcom_comp_get_index(struct mlx5_devcom_comp_dev *devcom)
+{
+	if (!devcom)
+		return -ENODEV;
+
+	return devcom->index;
 }
 
 int mlx5_devcom_locked_send_event(struct mlx5_devcom_comp_dev *devcom,
