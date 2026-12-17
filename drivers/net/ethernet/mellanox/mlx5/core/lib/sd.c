@@ -91,21 +91,17 @@ int mlx5_sd_pf_num_get(struct mlx5_core_dev *dev)
 {
 	struct mlx5_sd *sd = mlx5_get_sd(dev);
 	int pf_num = mlx5_get_dev_index(dev);
-	struct mlx5_core_dev *pos;
-	int i;
+	int idx;
 
 	if (!sd)
-		return pf_num;
+		return dev->caps.sd_group_size == 1 ?
+		       pf_num * MLX5_SD_MAX_GROUP_SZ : pf_num;
 
-	mlx5_devcom_comp_assert_locked(sd->devcom);
-	if (!mlx5_devcom_comp_is_ready(sd->devcom))
-		return -ENODEV;
+	idx = mlx5_devcom_comp_get_index(sd->devcom);
+	if (idx < 0 || idx >= sd->group_size)
+		return -EINVAL;
 
-	mlx5_sd_for_each_dev(i, mlx5_sd_get_primary(dev), pos)
-		if (pos == dev)
-			break;
-
-	return pf_num * sd->group_size + i;
+	return pf_num * MLX5_SD_MAX_GROUP_SZ + idx;
 }
 
 struct mlx5_core_dev *
