@@ -2176,6 +2176,8 @@ void iommu_setup_dma_ops(struct device *dev, struct iommu_domain *domain)
 
 	dma_iommu = iommu_is_dma_domain(domain);
 	dev_assign_dma_iommu(dev, dma_iommu);
+	/* The device may no longer be mapped directly */
+	dev_clear_dma_skip_unmap(dev);
 	if (dma_iommu && iommu_dma_init_domain(domain, dev))
 		goto out_err;
 
