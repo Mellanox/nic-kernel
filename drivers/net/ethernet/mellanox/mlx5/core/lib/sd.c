@@ -209,49 +209,21 @@ static bool mlx5_sd_caps_supported(struct mlx5_core_dev *dev, u8 group_size)
 	return true;
 }
 
-bool mlx5_sd_is_supported(struct mlx5_core_dev *dev)
+int mlx5_sd_query_caps(struct mlx5_core_dev *dev)
 {
 	u8 group_size = U8_MAX, sd_group;
 	bool sdm;
 	int err;
 
-	/* Feature is currently implemented for PFs only */
-	if (!mlx5_core_is_pf(dev))
-		return false;
-
-	err = mlx5_query_nic_vport_sd_group(dev, &sd_group, &group_size);
-	if (err || !sd_group || group_size < MLX5_SD_MIN_GROUP_SZ)
-		return false;
-
-	if (group_size == U8_MAX) {
-		if (!MLX5_CAP_MCAM_REG(dev, mpir))
-			return false;
-
-		err = mlx5_query_sd(dev, &sdm, &group_size);
-		if (err || !sdm)
-			return false;
-	}
-
-	return mlx5_sd_caps_supported(dev, group_size);
-}
-
-static int sd_init(struct mlx5_core_dev *dev)
-{
-	u8 group_size = U8_MAX, sd_group;
-	struct mlx5_sd *sd;
-	u32 group_id;
-	bool sdm;
-	int err;
-
-	/* Feature is currently implemented for PFs only */
-	if (!mlx5_core_is_pf(dev))
+	/* Feature is currently implemented for ETH PFs only */
+	if (!mlx5_core_is_pf(dev) ||
+	    MLX5_CAP_GEN(dev, port_type) != MLX5_CAP_PORT_TYPE_ETH)
 		return 0;
 
 	err = mlx5_query_nic_vport_sd_group(dev, &sd_group, &group_size);
 	if (err)
 		return err;
-
-	if (!sd_group || group_size < MLX5_SD_MIN_GROUP_SZ)
+	if (!sd_group)
 		return 0;
 
 	if (group_size == U8_MAX) {
@@ -261,10 +233,35 @@ static int sd_init(struct mlx5_core_dev *dev)
 		err = mlx5_query_sd(dev, &sdm, &group_size);
 		if (err)
 			return err;
-
 		if (!sdm)
 			return 0;
 	}
+
+	dev->caps.sd_group = sd_group;
+	dev->caps.sd_group_size = group_size;
+	return 0;
+}
+
+bool mlx5_sd_is_supported(struct mlx5_core_dev *dev)
+{
+	u8 group_size = dev->caps.sd_group_size;
+
+	if (!dev->caps.sd_group || group_size < MLX5_SD_MIN_GROUP_SZ)
+		return false;
+
+	return mlx5_sd_caps_supported(dev, group_size);
+}
+
+static int sd_init(struct mlx5_core_dev *dev)
+{
+	u8 group_size = dev->caps.sd_group_size;
+	u8 sd_group = dev->caps.sd_group;
+	struct mlx5_sd *sd;
+	u32 group_id;
+
+	if (!sd_group || group_size < MLX5_SD_MIN_GROUP_SZ)
+		return 0;
+
 	group_id = mlx5_sd_group_id(dev, sd_group);
 
 	if (!mlx5_sd_caps_supported(dev, group_size)) {

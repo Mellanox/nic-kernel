@@ -35,6 +35,7 @@
 #include "mlx5_core.h"
 #include "../../mlxfw/mlxfw.h"
 #include "lib/tout.h"
+#include "lib/sd.h"
 
 enum {
 	MCQS_IDENTIFIER_BOOT_IMG	= 0x1,
@@ -306,7 +307,7 @@ int mlx5_query_hca_caps(struct mlx5_core_dev *dev)
 			return err;
 	}
 
-	return 0;
+	return mlx5_sd_query_caps(dev);
 }
 
 int mlx5_cmd_init_hca(struct mlx5_core_dev *dev, u32 *sw_owner_id)
