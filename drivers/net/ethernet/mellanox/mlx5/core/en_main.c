@@ -956,6 +956,8 @@ static int mlx5e_alloc_rq(struct mlx5e_params *params,
 		rq->mpwqe.num_strides =
 			BIT(mlx5e_mpwqe_get_log_num_strides(mdev, params, rqo));
 		rq->mpwqe.min_wqe_bulk = mlx5e_mpwqe_get_min_wqe_bulk(wq_sz);
+		rq->mpwqe.log_pkts_per_wqe =
+			mlx5e_mpwqe_log_pkts_per_wqe(mdev, params, rqo);
 
 		rq->buff.frame0_sz = (1 << rq->mpwqe.log_stride_sz);
 
