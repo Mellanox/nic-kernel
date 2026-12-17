@@ -892,7 +892,8 @@ int mlx5e_poll_ico_cq(struct mlx5e_cq *cq)
 
 			switch (wi->wqe_type) {
 			case MLX5E_ICOSQ_WQE_UMR_RX:
-				wi->umr.rq->mpwqe.umr_completed++;
+				WRITE_ONCE(wi->umr.rq->mpwqe.umr_completed,
+					   wi->umr.rq->mpwqe.umr_completed + 1);
 				break;
 			case MLX5E_ICOSQ_WQE_NOP:
 				break;
