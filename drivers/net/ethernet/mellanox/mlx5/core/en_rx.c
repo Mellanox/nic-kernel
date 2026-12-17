@@ -73,6 +73,8 @@ mlx5e_skb_from_cqe_mpwrq_nonlinear(struct mlx5e_rq *rq, struct mlx5e_mpw_info *w
 static void mlx5e_handle_rx_cqe(struct mlx5e_rq *rq, struct mlx5_cqe64 *cqe);
 static void mlx5e_handle_rx_cqe_mpwrq(struct mlx5e_rq *rq, struct mlx5_cqe64 *cqe);
 static void mlx5e_handle_rx_cqe_mpwrq_shampo(struct mlx5e_rq *rq, struct mlx5_cqe64 *cqe);
+static void
+mlx5e_shampo_flush_skb(struct mlx5e_rq *rq, struct mlx5_cqe64 *cqe, bool match);
 
 const struct mlx5e_rx_handlers mlx5e_rx_handlers_nic = {
 	.handle_rx_cqe       = mlx5e_handle_rx_cqe,
@@ -906,7 +908,8 @@ int mlx5e_poll_ico_cq(struct mlx5e_cq *cq)
 
 			switch (wi->wqe_type) {
 			case MLX5E_ICOSQ_WQE_UMR_RX:
-				wi->umr.rq->mpwqe.umr_completed++;
+				WRITE_ONCE(wi->umr.rq->mpwqe.umr_completed,
+					   wi->umr.rq->mpwqe.umr_completed + 1);
 				break;
 			case MLX5E_ICOSQ_WQE_NOP:
 				break;
@@ -1031,13 +1034,13 @@ retry:
 	rq->mpwqe.umr_in_progress += rq->mpwqe.umr_last_bulk;
 	rq->mpwqe.actual_wq_head   = head;
 
-	/* If XSK Fill Ring doesn't have enough frames, report the error, so
-	 * that one of the actions can be performed:
-	 * 1. If need_wakeup is used, signal that the application has to kick
-	 * the driver when it refills the Fill Ring.
-	 * 2. Otherwise, busy poll by rescheduling the NAPI poll.
+	/* If ring fill fails due to lack of memory, return true to keep NAPI
+	 * polling until the refill succeeds.
+	 *
+	 * Similar for XSK. If need_wakeup is set, it will signal that the
+	 * application has to kick the driver when it refills the Fill Ring.
 	 */
-	if (unlikely(alloc_err == -ENOMEM && rq->xsk_pool))
+	if (unlikely(alloc_err == -ENOMEM))
 		return true;
 
 	/* The refill was limited: continue it in another poll, without
@@ -1553,8 +1556,12 @@ static bool mlx5e_shampo_complete_rx_cqe(struct mlx5e_rq *rq,
 
 	stats->packets++;
 	stats->bytes += cqe_bcnt;
-	if (NAPI_GRO_CB(skb)->count != 1)
+	if (NAPI_GRO_CB(skb)->count != 1) {
+		/* Counters only, see mlx5e_ktls_shampo_can_merge() */
+		if (unlikely(get_cqe_tls_offload(cqe)))
+			mlx5e_ktls_handle_rx_skb(rq, skb, cqe, &cqe_bcnt);
 		return false;
+	}
 
 	return mlx5e_build_rx_skb(cqe, cqe_bcnt, rq, skb);
 }
