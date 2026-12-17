@@ -2693,7 +2693,7 @@ static int mlx5e_open_queues(struct mlx5e_channel *c,
 		}
 	}
 
-	mutex_init(&c->icosq_recovery_lock);
+	mutex_init(&c->icosq_ctrl_lock);
 
 	err = mlx5e_open_icosq(c, params, &cparam->icosq, &c->icosq,
 			       mlx5e_icosq_err_cqe_work);
@@ -2759,7 +2759,7 @@ static void mlx5e_close_queues(struct mlx5e_channel *c)
 	mlx5e_close_rq(&c->rq);
 	mlx5e_close_sqs(c);
 	mlx5e_close_icosq(&c->icosq);
-	mutex_destroy(&c->icosq_recovery_lock);
+	mutex_destroy(&c->icosq_ctrl_lock);
 	if (c->async_icosq)
 		mlx5e_close_async_icosq(c->async_icosq);
 	if (c->xdp)
@@ -2816,6 +2816,8 @@ static void mlx5e_trigger_napi_icosq_post_sync(struct mlx5e_channel *c)
 
 void mlx5e_trigger_napi_icosq(struct mlx5e_channel *c)
 {
+	lockdep_assert_held(&c->icosq_ctrl_lock);
+
 	set_bit(MLX5E_SQ_STATE_LOCK_NEEDED, &c->icosq.state);
 	synchronize_net();
 	mlx5e_trigger_napi_icosq_post_sync(c);
@@ -3073,8 +3075,17 @@ static void mlx5e_trigger_napi_icosqs(struct mlx5e_channels *chs)
 
 	synchronize_net();
 
-	for (i = 0; i < chs->num; i++)
-		mlx5e_trigger_napi_icosq_post_sync(chs->c[i]);
+	for (i = 0; i < chs->num; i++) {
+		struct mlx5e_channel *c = chs->c[i];
+
+		mutex_lock(&c->icosq_ctrl_lock);
+		/* Start over if a recovery has cleared the bit meanwhile. */
+		if (test_bit(MLX5E_SQ_STATE_LOCK_NEEDED, &c->icosq.state))
+			mlx5e_trigger_napi_icosq_post_sync(c);
+		else
+			mlx5e_trigger_napi_icosq(c);
+		mutex_unlock(&c->icosq_ctrl_lock);
+	}
 }
 
 static void mlx5e_activate_channels(struct mlx5e_priv *priv, struct mlx5e_channels *chs)
