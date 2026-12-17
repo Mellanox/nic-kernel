@@ -734,8 +734,10 @@ static int mlx5_ib_counter_bind_qp(struct rdma_counter *counter,
 	if (!counter->mode.bind_opcnt)
 		return 0;
 
+	mutex_lock(&dev->flow_db->lock);
 	err = mlx5r_fs_bind_op_fc(qp, mcounter->fc[idx],
 				  &mcounter->qpn_opfc_xa[idx], port);
+	mutex_unlock(&dev->flow_db->lock);
 	if (err)
 		goto fail_bind_op_fc;
 
@@ -757,6 +759,7 @@ fail_alloc:
 
 static int mlx5_ib_counter_unbind_qp(struct ib_qp *qp, u32 port)
 {
+	struct mlx5_ib_dev *dev = to_dev(qp->device);
 	struct rdma_counter *counter = qp->counter;
 	struct mlx5_rdma_counter *mcounter;
 	u32 idx = qp_gvmi_idx(qp);
@@ -764,7 +767,11 @@ static int mlx5_ib_counter_unbind_qp(struct ib_qp *qp, u32 port)
 
 	mcounter = to_mcounter(counter);
 
-	mlx5r_fs_unbind_op_fc(qp, &mcounter->qpn_opfc_xa[idx]);
+	if (counter->mode.bind_opcnt) {
+		mutex_lock(&dev->flow_db->lock);
+		mlx5r_fs_unbind_op_fc(qp, &mcounter->qpn_opfc_xa[idx]);
+		mutex_unlock(&dev->flow_db->lock);
+	}
 
 	err = mlx5_ib_qp_set_counter(qp, NULL);
 	if (err)
@@ -773,9 +780,12 @@ static int mlx5_ib_counter_unbind_qp(struct ib_qp *qp, u32 port)
 	return 0;
 
 fail_set_counter:
-	if (counter->mode.bind_opcnt)
+	if (counter->mode.bind_opcnt) {
+		mutex_lock(&dev->flow_db->lock);
 		mlx5r_fs_bind_op_fc(qp, mcounter->fc[idx],
 				    &mcounter->qpn_opfc_xa[idx], port);
+		mutex_unlock(&dev->flow_db->lock);
+	}
 	return err;
 }
 
@@ -1295,8 +1305,8 @@ out:
  * An optional counter is enabled or disabled on all core devices, so a request
  * that does not match the state of the device fails on the first one.
  */
-static int mlx5_ib_modify_stat(struct ib_device *device, u32 port,
-			       unsigned int index, bool enable)
+static int __mlx5_ib_modify_stat(struct ib_device *device, u32 port,
+				 unsigned int index, bool enable)
 {
 	struct mlx5_ib_dev *dev = to_dev(device);
 	struct mlx5_ib_counters *cnts;
@@ -1328,6 +1338,18 @@ static int mlx5_ib_modify_stat(struct ib_device *device, u32 port,
 err:
 	while (--i >= 0)
 		mlx5r_modify_gvmi_stat(&dev->gvmi[i], port, type, !enable);
+	return ret;
+}
+
+static int mlx5_ib_modify_stat(struct ib_device *device, u32 port,
+			       unsigned int index, bool enable)
+{
+	struct mlx5_ib_dev *dev = to_dev(device);
+	int ret;
+
+	mutex_lock(&dev->flow_db->lock);
+	ret = __mlx5_ib_modify_stat(device, port, index, enable);
+	mutex_unlock(&dev->flow_db->lock);
 	return ret;
 }
 
