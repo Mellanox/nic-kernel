@@ -4015,6 +4015,7 @@ int mlx5_ib_fs_init(struct mlx5_ib_dev *dev)
 	}
 
 	mutex_init(&dev->flow_db->lock);
+	mutex_init(&dev->flow_db->opfc_lock);
 
 	ib_set_device_ops(&dev->ib_dev, &flow_ops);
 	return 0;

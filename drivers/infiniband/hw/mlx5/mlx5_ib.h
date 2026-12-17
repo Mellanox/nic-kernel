@@ -330,6 +330,10 @@ struct mlx5_ib_flow_db {
 	 * simultaneously.
 	 */
 	struct mutex			lock;
+	/* Serializes changes of the optional counter tables in the opfc_prios
+	 * of every core device and of the port optional counters.
+	 */
+	struct mutex			opfc_lock;
 };
 
 /* Use macros here so that don't have to duplicate
