@@ -31,8 +31,14 @@ void mlx5_sd_eth_bind(struct mlx5_core_dev *dev, struct auxiliary_device *adev);
 void mlx5_sd_eth_unbind(struct mlx5_core_dev *dev);
 
 #ifdef CONFIG_MLX5_CORE_EN
+int mlx5_sd_query_caps(struct mlx5_core_dev *dev);
 bool mlx5_sd_is_supported(struct mlx5_core_dev *dev);
 #else
+static inline int mlx5_sd_query_caps(struct mlx5_core_dev *dev)
+{
+	return 0;
+}
+
 static inline bool mlx5_sd_is_supported(struct mlx5_core_dev *dev)
 {
 	return false;

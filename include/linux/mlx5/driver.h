@@ -754,6 +754,8 @@ struct mlx5_core_dev {
 		u32 fpga[MLX5_ST_SZ_DW(fpga_cap)];
 		u32 qcam[MLX5_ST_SZ_DW(qcam_reg)];
 		u8  embedded_cpu;
+		u8  sd_group;
+		u8  sd_group_size;
 	} caps;
 	struct mlx5_timeouts	*timeouts;
 	u64			sys_image_guid;
