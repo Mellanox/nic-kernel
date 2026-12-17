@@ -410,8 +410,6 @@ struct mlx5e_tx_mpwqe {
 
 struct mlx5e_skb_fifo {
 	struct sk_buff **fifo;
-	u16 *pc;
-	u16 *cc;
 	u16 mask;
 };
 
