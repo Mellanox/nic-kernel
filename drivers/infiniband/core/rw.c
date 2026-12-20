@@ -497,7 +497,7 @@ static int rdma_rw_init_iova_wrs_bvec(struct rdma_rw_ctx *ctx,
 	int ret;
 
 	/* Virtual DMA devices cannot support IOVA allocators */
-	if (ib_uses_virt_dma(dev))
+	if (ib_uses_virt_dma(dma_dev))
 		return -EOPNOTSUPP;
 
 	/* Try to allocate contiguous IOVA space */
