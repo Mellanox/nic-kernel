@@ -79,18 +79,21 @@ mlx5_devcom_dev_alloc(struct mlx5_core_dev *dev)
 struct mlx5_devcom_dev *
 mlx5_devcom_register_device(struct mlx5_core_dev *dev)
 {
-	struct mlx5_devcom_dev *devc = NULL;
+	struct mlx5_devcom_dev *devc;
 
 	mutex_lock(&dev_list_lock);
 
 	if (devcom_dev_exists(dev)) {
 		mlx5_core_err(dev, "devcom device already exists");
+		devc = ERR_PTR(-EEXIST);
 		goto out;
 	}
 
 	devc = mlx5_devcom_dev_alloc(dev);
-	if (!devc)
+	if (!devc) {
+		devc = ERR_PTR(-ENOMEM);
 		goto out;
+	}
 
 	list_add_tail(&devc->list, &devcom_dev_list);
 out:
