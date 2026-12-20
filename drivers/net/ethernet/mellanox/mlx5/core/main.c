@@ -75,6 +75,7 @@
 #include "mlx5_irq.h"
 #include "hwmon.h"
 #include "lag/lag.h"
+#include "lib/sd.h"
 #include "sh_devlink.h"
 
 MODULE_AUTHOR("Eli Cohen <eli@mellanox.com>");
@@ -922,13 +923,29 @@ static void mlx5_pci_close(struct mlx5_core_dev *dev)
 	mlx5_pci_disable_device(dev);
 }
 
+static int mlx5_init_devcom(struct mlx5_core_dev *dev)
+{
+	struct mlx5_devcom_dev *devc;
+
+	devc = mlx5_devcom_register_device(dev);
+	if (IS_ERR(devc)) {
+		if (mlx5_sd_is_supported(dev))
+			return PTR_ERR(devc);
+		mlx5_core_warn(dev, "failed to register devcom device: %pe\n",
+			       devc);
+		devc = NULL;
+	}
+	dev->priv.devc = devc;
+	return 0;
+}
+
 static int mlx5_init_once(struct mlx5_core_dev *dev)
 {
 	int err;
 
-	dev->priv.devc = mlx5_devcom_register_device(dev);
-	if (!dev->priv.devc)
-		mlx5_core_warn(dev, "failed to register devcom device\n");
+	err = mlx5_init_devcom(dev);
+	if (err)
+		return err;
 
 	err = mlx5_query_board_id(dev);
 	if (err) {
