@@ -264,7 +264,7 @@ static struct mlx5e_channel *mlx5e_ktls_rx_get_channel(struct mlx5e_priv *priv,
 /* Re-sync */
 /* Runs in work context */
 static int
-resync_post_get_progress_params(struct mlx5e_icosq *sq,
+resync_post_get_progress_params(struct mlx5e_priv *priv,
 				struct mlx5e_ktls_offload_context_rx *priv_rx)
 {
 	struct mlx5e_get_tls_progress_params_wqe *wqe;
@@ -272,15 +272,23 @@ resync_post_get_progress_params(struct mlx5e_icosq *sq,
 	struct mlx5e_icosq_wqe_info wi;
 	struct mlx5_wqe_ctrl_seg *cseg;
 	struct mlx5_seg_get_psv *psv;
+	struct mlx5e_channel *c;
+	struct mlx5e_icosq *sq;
 	struct device *pdev;
 	int err;
 	u16 pi;
 
 	buf = kzalloc_obj(*buf);
-	if (unlikely(!buf)) {
-		err = -ENOMEM;
-		goto err_out;
+	if (unlikely(!buf))
+		return -ENOMEM;
+
+	rcu_read_lock();
+	c = mlx5e_ktls_rx_get_channel(priv, priv_rx->rxq);
+	if (unlikely(!c || !c->async_icosq)) {
+		err = -ENETDOWN;
+		goto err_free;
 	}
+	sq = c->async_icosq;
 
 	pdev = mlx5_core_dma_dev(sq->channel->mdev);
 	buf->dma_addr = dma_map_single(pdev, &buf->progress,
@@ -327,14 +335,15 @@ resync_post_get_progress_params(struct mlx5e_icosq *sq,
 	sq->pc++;
 	mlx5e_notify_hw(&sq->wq, sq->pc, sq->uar_map, cseg);
 	spin_unlock_bh(&sq->lock);
+	rcu_read_unlock();
 
 	return 0;
 
 err_dma_unmap:
 	dma_unmap_single(pdev, buf->dma_addr, PROGRESS_PARAMS_PADDED_SIZE, DMA_FROM_DEVICE);
 err_free:
+	rcu_read_unlock();
 	kfree(buf);
-err_out:
 	return err;
 }
 
@@ -345,8 +354,6 @@ static void resync_handle_work(struct work_struct *work)
 {
 	struct mlx5e_ktls_offload_context_rx *priv_rx;
 	struct mlx5e_ktls_rx_resync_ctx *resync;
-	struct mlx5e_channel *c;
-	struct mlx5e_icosq *sq;
 
 	resync = container_of(work, struct mlx5e_ktls_rx_resync_ctx, work);
 	priv_rx = container_of(resync, struct mlx5e_ktls_offload_context_rx, resync);
@@ -358,10 +365,7 @@ static void resync_handle_work(struct work_struct *work)
 		return;
 	}
 
-	c = resync->priv->channels.c[priv_rx->rxq];
-	sq = c->async_icosq;
-
-	if (resync_post_get_progress_params(sq, priv_rx)) {
+	if (resync_post_get_progress_params(resync->priv, priv_rx)) {
 		priv_rx->rq_stats->tls_resync_req_skip++;
 		tls_offload_rx_resync_async_request_cancel(&resync->core);
 		mlx5e_ktls_priv_rx_put(priv_rx);
@@ -583,9 +587,14 @@ void mlx5e_ktls_rx_resync(struct net_device *netdev, struct sock *sk,
 	resync->seq = seq;
 
 	priv = netdev_priv(netdev);
-	c = priv->channels.c[priv_rx->rxq];
 
-	resync_handle_seq_match(priv_rx, c);
+	rcu_read_lock();
+	c = mlx5e_ktls_rx_get_channel(priv, priv_rx->rxq);
+	if (likely(c && c->async_icosq))
+		resync_handle_seq_match(priv_rx, c);
+	else
+		priv_rx->rq_stats->tls_resync_res_skip++;
+	rcu_read_unlock();
 }
 
 void
