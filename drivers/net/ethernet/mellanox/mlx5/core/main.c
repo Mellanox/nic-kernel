@@ -1338,8 +1338,6 @@ static int mlx5_load(struct mlx5_core_dev *dev)
 		goto err_sriov;
 	}
 
-	mlx5_sf_dev_table_create(dev);
-
 	err = mlx5_devlink_traps_register(priv_to_devlink(dev));
 	if (err)
 		goto err_traps_reg;
@@ -1348,12 +1346,13 @@ static int mlx5_load(struct mlx5_core_dev *dev)
 	if (err)
 		goto err_data_direct;
 
+	mlx5_sf_dev_table_create(dev);
+
 	return 0;
 
 err_data_direct:
 	mlx5_devlink_traps_unregister(priv_to_devlink(dev));
 err_traps_reg:
-	mlx5_sf_dev_table_destroy(dev);
 	mlx5_sriov_detach(dev);
 err_sriov:
 	mlx5_lag_remove_mdev(dev);
