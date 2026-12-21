@@ -45,7 +45,7 @@ static int mlx5_lag_create_port_sel_table(struct mlx5_lag *ldev,
 	MLX5_DECLARE_FLOW_ACT(flow_act);
 	struct mlx5_flow_namespace *ns;
 	struct mlx5_core_dev *dev;
-	int err, i, j, k, idx;
+	int err, d, i, j, idx;
 
 	if (first_idx < 0)
 		return -EINVAL;
@@ -77,7 +77,8 @@ static int mlx5_lag_create_port_sel_table(struct mlx5_lag *ldev,
 	dest.type = MLX5_FLOW_DESTINATION_TYPE_UPLINK;
 	dest.vport.flags |= MLX5_FLOW_DEST_VPORT_VHCA_ID;
 	flow_act.flags |= FLOW_ACT_NO_APPEND;
-	mlx5_ldev_for_each(i, 0, ldev) {
+	/* FTE order is the hash bucket order: create by device index */
+	mlx5_lag_for_each_by_index(i, d, ldev) {
 		for (j = 0; j < ldev->buckets; j++) {
 			u8 affinity;
 
@@ -95,21 +96,21 @@ static int mlx5_lag_create_port_sel_table(struct mlx5_lag *ldev,
 								      &dest, 1);
 			if (IS_ERR(lag_definer->rules[idx])) {
 				err = PTR_ERR(lag_definer->rules[idx]);
-				mlx5_ldev_for_each_reverse(k, i, 0, ldev) {
-					while (j--) {
-						idx = k * ldev->buckets + j;
-						mlx5_del_flow_rules(lag_definer->rules[idx]);
-					}
-					j = ldev->buckets;
-				}
-				goto destroy_fg;
+				goto del_rules;
 			}
 		}
 	}
 
 	return 0;
 
-destroy_fg:
+del_rules:
+	mlx5_ldev_for_each(i, 0, ldev) {
+		for (j = 0; j < ldev->buckets; j++) {
+			idx = i * ldev->buckets + j;
+			if (!IS_ERR_OR_NULL(lag_definer->rules[idx]))
+				mlx5_del_flow_rules(lag_definer->rules[idx]);
+		}
+	}
 	mlx5_destroy_flow_group(lag_definer->fg);
 destroy_ft:
 	mlx5_destroy_flow_table(lag_definer->ft);
