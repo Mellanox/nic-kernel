@@ -2853,10 +2853,19 @@ static int __esw_offloads_load_rep(struct mlx5_eswitch *esw,
 static void __esw_offloads_unload_rep(struct mlx5_eswitch *esw,
 				      struct mlx5_eswitch_rep *rep, u8 rep_type)
 {
+	int state;
+
 	mlx5_esw_assert_reps_locked(esw);
 
-	if (atomic_cmpxchg(&rep->rep_data[rep_type].state,
-			   REP_LOADED, REP_REGISTERED) == REP_LOADED) {
+	if (atomic_read(&rep->rep_data[rep_type].state) != REP_LOADED)
+		return;
+
+	mlx5_devcom_comp_read_lock(esw->devcom);
+	state = atomic_cmpxchg(&rep->rep_data[rep_type].state,
+			       REP_LOADED, REP_REGISTERED);
+	mlx5_devcom_comp_read_unlock(esw->devcom);
+
+	if (state == REP_LOADED) {
 		if (rep_type == REP_ETH)
 			__esw_offloads_unload_rep(esw, rep, REP_IB);
 		esw->offloads.rep_ops[rep_type]->unload(rep);

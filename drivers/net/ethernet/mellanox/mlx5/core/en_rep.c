@@ -1586,6 +1586,16 @@ err_destroy_netdev:
 	return err;
 }
 
+static void mlx5e_rep_set_priv(struct mlx5_eswitch_rep *rep,
+			       struct mlx5e_rep_priv *rpriv)
+{
+	struct mlx5_devcom_comp_dev *devcom = rep->esw->devcom;
+
+	mlx5_devcom_comp_read_lock(devcom);
+	rep->rep_data[REP_ETH].priv = rpriv;
+	mlx5_devcom_comp_read_unlock(devcom);
+}
+
 static int
 mlx5e_vport_rep_load(struct mlx5_core_dev *dev, struct mlx5_eswitch_rep *rep)
 {
@@ -1598,16 +1608,18 @@ mlx5e_vport_rep_load(struct mlx5_core_dev *dev, struct mlx5_eswitch_rep *rep)
 
 	/* rpriv->rep to be looked up when profile->init() is called */
 	rpriv->rep = rep;
-	rep->rep_data[REP_ETH].priv = rpriv;
 	INIT_LIST_HEAD(&rpriv->vport_sqs_list);
+	mlx5e_rep_set_priv(rep, rpriv);
 
 	if (rep->vport == MLX5_VPORT_UPLINK)
 		err = mlx5e_vport_uplink_rep_load(dev, rep);
 	else
 		err = mlx5e_vport_vf_rep_load(dev, rep);
 
-	if (err)
+	if (err) {
+		mlx5e_rep_set_priv(rep, NULL);
 		kvfree(rpriv);
+	}
 
 	return err;
 }
@@ -1638,6 +1650,7 @@ mlx5e_vport_rep_unload(struct mlx5_eswitch_rep *rep)
 	priv->profile->cleanup(priv);
 	mlx5e_destroy_netdev(netdev);
 free_ppriv:
+	mlx5e_rep_set_priv(rep, NULL);
 	kvfree(ppriv); /* mlx5e_rep_priv */
 }
 
@@ -1729,6 +1742,9 @@ static int mlx5e_vport_rep_event(struct mlx5_eswitch *esw,
 				 void *data)
 {
 	int err = 0;
+
+	if (!mlx5e_rep_to_rep_priv(rep))
+		return 0;
 
 	if (event == MLX5_SWITCHDEV_EVENT_PAIR)
 		err = mlx5e_vport_rep_event_pair(esw, rep, data);
