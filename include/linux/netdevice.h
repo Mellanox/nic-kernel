@@ -556,6 +556,31 @@ static inline bool napi_is_scheduled(struct napi_struct *n)
 	return test_bit(NAPI_STATE_SCHED, &n->state);
 }
 
+/**
+ * napi_follows_irq - test if NAPI is polled where its IRQ fires
+ * @n: NAPI context
+ *
+ * A driver can stop polling on a CPU outside the IRQ affinity mask, by
+ * completing NAPI with work left, for the next IRQ to reschedule it on a
+ * CPU in the mask. This works only if the IRQ is what schedules the next
+ * poll: not for a threaded poll, which runs wherever the scheduler puts
+ * the thread, nor under busy polling, which polls on the CPU of the busy
+ * poller, nor with deferred hard IRQs (napi_defer_hard_irqs and
+ * gro_flush_timeout), where a timer schedules the next poll on the same
+ * CPU.
+ *
+ * Return: True if the IRQ reschedules NAPI on its own CPU, False otherwise.
+ */
+static inline bool napi_follows_irq(const struct napi_struct *n)
+{
+	if (READ_ONCE(n->state) &
+	    (NAPIF_STATE_SCHED_THREADED | NAPIF_STATE_IN_BUSY_POLL))
+		return false;
+
+	return !READ_ONCE(n->defer_hard_irqs) ||
+	       !READ_ONCE(n->gro_flush_timeout);
+}
+
 bool napi_schedule_prep(struct napi_struct *n);
 
 /**

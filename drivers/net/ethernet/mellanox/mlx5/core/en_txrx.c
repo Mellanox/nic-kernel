@@ -39,15 +39,16 @@
 #include "en/xsk/tx.h"
 #include "en_accel/ktls_txrx.h"
 
-static inline bool mlx5e_channel_no_affinity_change(struct mlx5e_channel *c)
+/* This poll runs outside the IRQ affinity, and stopping it lets the IRQ
+ * reschedule NAPI on a CPU in the mask.
+ */
+static bool mlx5e_channel_should_move_napi(struct mlx5e_channel *c)
 {
-	int current_cpu = smp_processor_id();
+	if (cpumask_test_cpu(smp_processor_id(), c->aff_mask))
+		return false;
 
-	/* Busy polling can't complete NAPI, so the IRQ can't move it. */
-	if (test_bit(NAPI_STATE_IN_BUSY_POLL, &c->napi.state))
-		return true;
-
-	return cpumask_test_cpu(current_cpu, c->aff_mask);
+	/* Stopping moves NAPI only if the IRQ schedules its next poll. */
+	return napi_follows_irq(&c->napi);
 }
 
 static void mlx5e_handle_tx_dim(struct mlx5e_txqsq *sq)
@@ -228,7 +229,7 @@ int mlx5e_napi_poll(struct napi_struct *napi, int budget)
 				rq, budget);
 
 	if (busy) {
-		if (likely(mlx5e_channel_no_affinity_change(c))) {
+		if (likely(!mlx5e_channel_should_move_napi(c))) {
 			work_done = budget;
 			goto out;
 		}
