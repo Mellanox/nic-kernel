@@ -393,12 +393,16 @@ int mlx5_attach_device(struct mlx5_core_dev *dev)
 			/* Pay attention that this is not PCI driver that
 			 * mlx5_core_dev is connected, but auxiliary driver.
 			 */
-			if (!adev->dev.driver)
+			device_lock(&adev->dev);
+			if (!adev->dev.driver) {
+				device_unlock(&adev->dev);
 				continue;
+			}
 			adrv = to_auxiliary_drv(adev->dev.driver);
 
 			if (adrv->resume)
 				ret = adrv->resume(adev);
+			device_unlock(&adev->dev);
 		}
 		if (ret) {
 			mlx5_core_warn(dev, "Device[%d] (%s) failed to load\n",
@@ -433,17 +437,25 @@ void mlx5_detach_device(struct mlx5_core_dev *dev, bool suspend)
 				goto skip_suspend;
 		}
 
-		adev = &priv->adev[i]->adev;
-		/* Auxiliary driver was unbind manually through sysfs */
-		if (!adev->dev.driver)
+		if (!suspend)
 			goto skip_suspend;
+
+		adev = &priv->adev[i]->adev;
+		device_lock(&adev->dev);
+		/* Auxiliary driver was unbind manually through sysfs */
+		if (!adev->dev.driver) {
+			device_unlock(&adev->dev);
+			goto skip_suspend;
+		}
 
 		adrv = to_auxiliary_drv(adev->dev.driver);
 
-		if (adrv->suspend && suspend) {
+		if (adrv->suspend) {
 			adrv->suspend(adev, pm);
+			device_unlock(&adev->dev);
 			continue;
 		}
+		device_unlock(&adev->dev);
 
 skip_suspend:
 		del_adev(&priv->adev[i]->adev);
