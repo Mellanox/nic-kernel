@@ -407,6 +407,11 @@ static inline bool mlx5_lag_fn_match(struct mlx5_lag *ldev, struct lag_fn *fn,
 	mlx5_lag_for_each_reverse(i, start_index, end_index, ldev, \
 				  MLX5_LAG_FILTER_PORTS)
 
+/* Walk the ports in device index order: i is the slot, d the device index */
+#define mlx5_lag_for_each_by_index(i, d, ldev) \
+	for (d = -1; i = mlx5_get_next_lag_func_by_dev_idx(ldev, &d), i >= 0;)
+
+int mlx5_get_next_lag_func_by_dev_idx(struct mlx5_lag *ldev, int *dev_idx);
 int mlx5_get_pre_lag_func(struct mlx5_lag *ldev, int start_idx, int end_idx,
 			  u32 filter);
 int mlx5_get_next_lag_func(struct mlx5_lag *ldev, int start_idx, u32 filter);

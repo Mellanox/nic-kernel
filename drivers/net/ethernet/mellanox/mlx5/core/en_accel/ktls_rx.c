@@ -82,6 +82,17 @@ struct mlx5e_ktls_resync_resp {
 
 void mlx5e_ktls_rx_resync_destroy_resp_list(struct mlx5e_ktls_resync_resp *resp_list)
 {
+	struct mlx5e_ktls_offload_context_rx *priv_rx, *tmp;
+
+	/* NAPI is disabled, drop the entries that it did not handle */
+	spin_lock_bh(&resp_list->lock);
+	list_for_each_entry_safe(priv_rx, tmp, &resp_list->list, list) {
+		spin_lock(&priv_rx->lock);
+		list_del_init(&priv_rx->list);
+		spin_unlock(&priv_rx->lock);
+		mlx5e_ktls_priv_rx_put(priv_rx);
+	}
+	spin_unlock_bh(&resp_list->lock);
 	kvfree(resp_list);
 }
 
@@ -246,10 +257,25 @@ mlx5e_get_ktls_rx_priv_ctx(struct tls_context *tls_ctx)
 	return *ctx;
 }
 
+/* Call under rcu_read_lock(): the channels are replaced or freed only
+ * after MLX5E_STATE_CHANNELS_ACTIVE is cleared and RCU is synchronized.
+ */
+static struct mlx5e_channel *mlx5e_ktls_rx_get_channel(struct mlx5e_priv *priv,
+						       u32 rxq)
+{
+	if (!test_bit(MLX5E_STATE_CHANNELS_ACTIVE, &priv->state))
+		return NULL;
+
+	if (unlikely(rxq >= priv->channels.num))
+		return NULL;
+
+	return priv->channels.c[rxq];
+}
+
 /* Re-sync */
 /* Runs in work context */
 static int
-resync_post_get_progress_params(struct mlx5e_icosq *sq,
+resync_post_get_progress_params(struct mlx5e_priv *priv,
 				struct mlx5e_ktls_offload_context_rx *priv_rx)
 {
 	struct mlx5e_get_tls_progress_params_wqe *wqe;
@@ -257,15 +283,23 @@ resync_post_get_progress_params(struct mlx5e_icosq *sq,
 	struct mlx5e_icosq_wqe_info wi;
 	struct mlx5_wqe_ctrl_seg *cseg;
 	struct mlx5_seg_get_psv *psv;
+	struct mlx5e_channel *c;
+	struct mlx5e_icosq *sq;
 	struct device *pdev;
 	int err;
 	u16 pi;
 
 	buf = kzalloc_obj(*buf);
-	if (unlikely(!buf)) {
-		err = -ENOMEM;
-		goto err_out;
+	if (unlikely(!buf))
+		return -ENOMEM;
+
+	rcu_read_lock();
+	c = mlx5e_ktls_rx_get_channel(priv, priv_rx->rxq);
+	if (unlikely(!c || !c->async_icosq)) {
+		err = -ENETDOWN;
+		goto err_free;
 	}
+	sq = c->async_icosq;
 
 	pdev = mlx5_core_dma_dev(sq->channel->mdev);
 	buf->dma_addr = dma_map_single(pdev, &buf->progress,
@@ -312,14 +346,15 @@ resync_post_get_progress_params(struct mlx5e_icosq *sq,
 	sq->pc++;
 	mlx5e_notify_hw(&sq->wq, sq->pc, sq->uar_map, cseg);
 	spin_unlock_bh(&sq->lock);
+	rcu_read_unlock();
 
 	return 0;
 
 err_dma_unmap:
 	dma_unmap_single(pdev, buf->dma_addr, PROGRESS_PARAMS_PADDED_SIZE, DMA_FROM_DEVICE);
 err_free:
+	rcu_read_unlock();
 	kfree(buf);
-err_out:
 	return err;
 }
 
@@ -330,8 +365,6 @@ static void resync_handle_work(struct work_struct *work)
 {
 	struct mlx5e_ktls_offload_context_rx *priv_rx;
 	struct mlx5e_ktls_rx_resync_ctx *resync;
-	struct mlx5e_channel *c;
-	struct mlx5e_icosq *sq;
 
 	resync = container_of(work, struct mlx5e_ktls_rx_resync_ctx, work);
 	priv_rx = container_of(resync, struct mlx5e_ktls_offload_context_rx, resync);
@@ -343,10 +376,7 @@ static void resync_handle_work(struct work_struct *work)
 		return;
 	}
 
-	c = resync->priv->channels.c[priv_rx->rxq];
-	sq = c->async_icosq;
-
-	if (resync_post_get_progress_params(sq, priv_rx)) {
+	if (resync_post_get_progress_params(resync->priv, priv_rx)) {
 		priv_rx->rq_stats->tls_resync_req_skip++;
 		tls_offload_rx_resync_async_request_cancel(&resync->core);
 		mlx5e_ktls_priv_rx_put(priv_rx);
@@ -362,7 +392,8 @@ static void resync_init(struct mlx5e_ktls_rx_resync_ctx *resync,
 }
 
 /* Function can be called with the refcount being either elevated or not.
- * It does not affect the refcount.
+ * It elevates the refcount when it adds priv_rx to the resync list, the
+ * reference is released when the entry is removed from the list.
  */
 static void resync_handle_seq_match(struct mlx5e_ktls_offload_context_rx *priv_rx,
 				    struct mlx5e_channel *c)
@@ -403,6 +434,7 @@ static void resync_handle_seq_match(struct mlx5e_ktls_offload_context_rx *priv_r
 	}
 
 	if (list_empty(&priv_rx->list)) {
+		mlx5e_ktls_priv_rx_get(priv_rx);
 		list_add_tail(&priv_rx->list, &ktls_resync->list);
 		trigger_poll = !test_and_set_bit(MLX5E_SQ_STATE_PENDING_TLS_RX_RESYNC, &sq->state);
 	}
@@ -568,9 +600,14 @@ void mlx5e_ktls_rx_resync(struct net_device *netdev, struct sock *sk,
 	resync->seq = seq;
 
 	priv = netdev_priv(netdev);
-	c = priv->channels.c[priv_rx->rxq];
 
-	resync_handle_seq_match(priv_rx, c);
+	rcu_read_lock();
+	c = mlx5e_ktls_rx_get_channel(priv, priv_rx->rxq);
+	if (likely(c && c->async_icosq))
+		resync_handle_seq_match(priv_rx, c);
+	else
+		priv_rx->rq_stats->tls_resync_res_skip++;
+	rcu_read_unlock();
 }
 
 void
@@ -638,6 +675,7 @@ int mlx5e_ktls_add_rx(struct net_device *netdev, struct sock *sk,
 	struct mlx5e_ktls_rx_resync_ctx *resync;
 	struct tls_context *tls_ctx;
 	struct mlx5_crypto_dek *dek;
+	struct mlx5e_channel *c;
 	struct mlx5e_priv *priv;
 	int rxq, err;
 
@@ -673,7 +711,15 @@ int mlx5e_ktls_add_rx(struct net_device *netdev, struct sock *sk,
 	INIT_LIST_HEAD(&priv_rx->list);
 	spin_lock_init(&priv_rx->lock);
 
+	/* The RX queue of the socket is the one of its last packet, which can
+	 * belong to a channel that was removed since. It is checked again
+	 * when the channel is used.
+	 */
 	rxq = mlx5e_ktls_sk_get_rxq(sk);
+	if (unlikely(rxq >= READ_ONCE(priv->channels.num))) {
+		err = -EINVAL;
+		goto err_create_tir;
+	}
 	priv_rx->rxq = rxq;
 	priv_rx->sk = sk;
 
@@ -693,9 +739,24 @@ int mlx5e_ktls_add_rx(struct net_device *netdev, struct sock *sk,
 	tls_offload_ctx_rx(tls_ctx)->resync_async = &resync->core;
 	tls_offload_rx_resync_set_type(sk, TLS_OFFLOAD_SYNC_TYPE_DRIVER_REQ_ASYNC);
 
-	err = post_rx_param_wqes(priv->channels.c[rxq], priv_rx, start_offload_tcp_sn);
-	if (err)
+	rcu_read_lock();
+	c = mlx5e_ktls_rx_get_channel(priv, rxq);
+	if (unlikely(!c || !c->async_icosq)) {
+		rcu_read_unlock();
+		err = -EBUSY;
 		goto err_post_wqes;
+	}
+
+	/* Counted under RCU, to be seen by the check in
+	 * mlx5e_set_channels_preactivate().
+	 */
+	atomic_inc(&priv->tls->num_rx_ctx[rxq]);
+	err = post_rx_param_wqes(c, priv_rx, start_offload_tcp_sn);
+	rcu_read_unlock();
+	if (err) {
+		atomic_dec(&priv->tls->num_rx_ctx[rxq]);
+		goto err_post_wqes;
+	}
 
 	atomic64_inc(&priv_rx->sw_stats->rx_tls_ctx);
 
@@ -732,6 +793,7 @@ void mlx5e_ktls_del_rx(struct net_device *netdev, struct tls_context *tls_ctx)
 		mlx5e_ktls_priv_rx_put(priv_rx);
 
 	atomic64_inc(&priv_rx->sw_stats->rx_tls_del);
+	atomic_dec(&priv->tls->num_rx_ctx[priv_rx->rxq]);
 	if (priv_rx->rule.rule)
 		mlx5e_accel_fs_del_sk(priv_rx->rule.rule);
 
@@ -739,13 +801,15 @@ void mlx5e_ktls_del_rx(struct net_device *netdev, struct tls_context *tls_ctx)
 	mlx5_ktls_destroy_key(priv->tls->dek_pool, priv_rx->dek);
 	/* priv_rx should normally be freed here, but if there is an outstanding
 	 * GET_PSV, deallocation will be delayed until the CQE for GET_PSV is
-	 * processed.
+	 * processed. Same if priv_rx is still on a resync list, until the entry
+	 * is removed from it.
 	 */
 	mlx5e_ktls_priv_rx_put(priv_rx);
 }
 
 bool mlx5e_ktls_rx_handle_resync_list(struct mlx5e_icosq *sq, int budget)
 {
+	struct mlx5e_rq_stats *stats = sq->channel->rq.stats;
 	struct mlx5e_ktls_offload_context_rx *priv_rx, *tmp;
 	struct mlx5e_ktls_resync_resp *ktls_resync;
 	struct mlx5_wqe_ctrl_seg *db_cseg;
@@ -777,20 +841,26 @@ bool mlx5e_ktls_rx_handle_resync_list(struct mlx5e_icosq *sq, int budget)
 					   struct mlx5e_ktls_offload_context_rx,
 					   list);
 		spin_lock(&priv_rx->lock);
-		cseg = post_static_params(sq, priv_rx);
-		if (IS_ERR(cseg)) {
-			spin_unlock(&priv_rx->lock);
-			break;
+		/* The TIR and DEK of a deleted context might be destroyed */
+		if (likely(!test_bit(MLX5E_PRIV_RX_FLAG_DELETING,
+				     priv_rx->flags))) {
+			cseg = post_static_params(sq, priv_rx);
+			if (IS_ERR(cseg)) {
+				spin_unlock(&priv_rx->lock);
+				break;
+			}
+			db_cseg = cseg;
+			stats->tls_resync_res_ok++;
+		} else {
+			stats->tls_resync_res_skip++;
 		}
 		list_del_init(&priv_rx->list);
 		spin_unlock(&priv_rx->lock);
-		db_cseg = cseg;
+		mlx5e_ktls_priv_rx_put(priv_rx);
 	}
 	if (db_cseg)
 		mlx5e_notify_hw(&sq->wq, sq->pc, sq->uar_map, db_cseg);
 	spin_unlock(&sq->lock);
-
-	priv_rx->rq_stats->tls_resync_res_ok += j;
 
 	if (!list_empty(&local_list)) {
 		/* This happens only if ICOSQ is full.
@@ -801,7 +871,7 @@ bool mlx5e_ktls_rx_handle_resync_list(struct mlx5e_icosq *sq, int budget)
 		list_splice(&local_list, &ktls_resync->list);
 		set_bit(MLX5E_SQ_STATE_PENDING_TLS_RX_RESYNC, &sq->state);
 		spin_unlock(&ktls_resync->lock);
-		priv_rx->rq_stats->tls_resync_res_retry++;
+		stats->tls_resync_res_retry++;
 	}
 
 	return i == budget;

@@ -230,6 +230,11 @@ static void mlx5e_tls_priv_tx_cleanup(struct mlx5e_ktls_offload_context_tx *priv
 		kfree(priv_tx);
 		return;
 	}
+	if (!async) {
+		mlx5_core_destroy_tis(priv_tx->mdev, priv_tx->tisn);
+		kfree(priv_tx);
+		return;
+	}
 	async->priv_tx = priv_tx;
 	mlx5e_ktls_destroy_tis_cb(priv_tx->mdev, priv_tx->tisn,
 				  async->async_ctx,
@@ -245,16 +250,16 @@ static void mlx5e_tls_priv_tx_list_cleanup(struct mlx5_core_dev *mdev,
 	int i;
 
 	bulk_async = mlx5e_bulk_async_init(mdev, size);
-	if (!bulk_async)
-		return;
 
 	i = 0;
 	list_for_each_entry_safe(obj, n, list, list_node) {
-		mlx5e_tls_priv_tx_cleanup(obj, &bulk_async->arr[i]);
+		mlx5e_tls_priv_tx_cleanup(obj, bulk_async ?
+					  &bulk_async->arr[i] : NULL);
 		i++;
 	}
 
-	mlx5e_bulk_async_cleanup(bulk_async);
+	if (bulk_async)
+		mlx5e_bulk_async_cleanup(bulk_async);
 }
 
 /* Recycling pool API */

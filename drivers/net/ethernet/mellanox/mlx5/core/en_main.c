@@ -78,6 +78,7 @@
 #include "en/trap.h"
 #include "lib/devcom.h"
 #include "lib/sd.h"
+#include "lib/tout.h"
 #include "en/pcie_cong_event.h"
 
 static bool mlx5e_hw_gro_supported(struct mlx5_core_dev *mdev)
@@ -1107,7 +1108,6 @@ static int mlx5e_alloc_rq(struct mlx5e_params *params,
 						 MEM_TYPE_XSK_BUFF_POOL, NULL);
 		if (err)
 			goto err_free_by_rq_type;
-		xsk_pool_set_rxq_info(rq->xsk_pool, &rq->xdp_rxq);
 	} else {
 		/* Create a page_pool and register it with rxq */
 		struct page_pool_params pp_params = { 0 };
@@ -1222,6 +1222,7 @@ err_rq_wq_destroy:
 err_rq_xdp_prog:
 	if (params->xdp_prog)
 		bpf_prog_put(params->xdp_prog);
+	xdp_rxq_info_unreg(&rq->xdp_rxq);
 
 	return err;
 }
@@ -1351,10 +1352,51 @@ static void mlx5e_flush_rq_cq(struct mlx5e_rq *rq)
 	mlx5_cqwq_update_db_record(cqwq);
 }
 
+static int mlx5e_wait_for_umrs_in_progress(struct mlx5e_rq *rq)
+{
+	unsigned long exp_time;
+
+	if (rq->wq_type != MLX5_WQ_TYPE_LINKED_LIST_STRIDING_RQ)
+		return 0;
+
+	exp_time = jiffies +
+		   msecs_to_jiffies(mlx5_tout_ms(rq->mdev, FLUSH_ON_ERROR));
+
+	/* The RQ is deactivated: the refill does not run, so umr_in_progress
+	 * is stable, while NAPI keeps polling the ICOSQ and counting the UMR
+	 * completions. Wait for them before the RQ descriptors are freed and
+	 * the UMR counters are reset: a UMR completion counted after the reset
+	 * would make the next refill post WQEs whose pages were released.
+	 * Once NAPI sees an error on the ICOSQ, its remaining WQEs complete
+	 * with errors, which are not counted, so stop waiting then.
+	 */
+	while (time_before(jiffies, exp_time)) {
+		if (READ_ONCE(rq->mpwqe.umr_completed) ==
+		    rq->mpwqe.umr_in_progress)
+			return 0;
+
+		if (test_bit(MLX5E_SQ_STATE_RECOVERING, &rq->icosq->state))
+			return 0;
+
+		msleep(20);
+	}
+
+	netdev_err(rq->netdev,
+		   "Wait for UMR WQEs of RQ 0x%x timeout (completed = %u, in progress = %u)\n",
+		   rq->rqn, READ_ONCE(rq->mpwqe.umr_completed),
+		   rq->mpwqe.umr_in_progress);
+
+	return -ETIMEDOUT;
+}
+
 int mlx5e_flush_rq(struct mlx5e_rq *rq, int curr_state)
 {
 	struct net_device *dev = rq->netdev;
 	int err;
+
+	err = mlx5e_wait_for_umrs_in_progress(rq);
+	if (err)
+		return err;
 
 	err = mlx5e_modify_rq_state(rq, curr_state, MLX5_RQC_STATE_RST);
 	if (err) {
@@ -5762,6 +5804,10 @@ void mlx5e_build_nic_params(struct mlx5e_priv *priv, struct mlx5e_xsk *xsk, u16 
 				 MLX5_CAP_GEN(mdev, cq_period_mode_modify);
 	params->rx_moder_use_cqe_mode = !!MLX5_CAP_GEN(mdev, cq_period_start_from_cqe);
 	params->tx_moder_use_cqe_mode = false;
+	MLX5E_SET_PFLAG(params, MLX5E_PFLAG_RX_CQE_BASED_MODER,
+			params->rx_moder_use_cqe_mode);
+	MLX5E_SET_PFLAG(params, MLX5E_PFLAG_TX_CQE_BASED_MODER,
+			params->tx_moder_use_cqe_mode);
 	mlx5e_reset_rx_moderation(&params->rx_cq_moderation, params->rx_moder_use_cqe_mode,
 				  params->rx_dim_enabled);
 	mlx5e_reset_tx_moderation(&params->tx_cq_moderation, params->tx_moder_use_cqe_mode,
@@ -7027,14 +7073,41 @@ err_free_netdev:
 	return NULL;
 }
 
+/* Adjust active feature bits to force feature handlers to restore settings
+ * lost when profile parameters are rebuilt.
+ */
+static void mlx5e_sync_features_with_params(struct net_device *netdev)
+{
+	struct mlx5e_priv *priv = netdev_priv(netdev);
+	struct mlx5e_params *params = &priv->channels.params;
+
+	if (params->packet_merge.type != MLX5E_PACKET_MERGE_LRO)
+		netdev->features &= ~NETIF_F_LRO;
+	if (params->packet_merge.type != MLX5E_PACKET_MERGE_SHAMPO)
+		netdev->features &= ~NETIF_F_GRO_HW;
+	if (!params->scatter_fcs_en)
+		netdev->features &= ~NETIF_F_RXFCS;
+	if (params->vlan_strip_disable)
+		netdev->features &= ~NETIF_F_HW_VLAN_CTAG_RX;
+	else
+		netdev->features |= NETIF_F_HW_VLAN_CTAG_RX;
+}
+
 static void mlx5e_update_features(struct net_device *netdev)
 {
+	netdev_features_t old_features;
+
 	if (netdev->reg_state != NETREG_REGISTERED)
 		return; /* features will be updated on netdev registration */
 
 	rtnl_lock();
 	netdev_lock(netdev);
-	netdev_update_features(netdev);
+	old_features = netdev->features;
+	mlx5e_sync_features_with_params(netdev);
+	if (old_features != netdev->features)
+		netdev_change_features(netdev);
+	else
+		netdev_update_features(netdev);
 	netdev_unlock(netdev);
 	rtnl_unlock();
 }
@@ -7442,6 +7515,7 @@ err_destroy_netdev:
 err_devlink_port_unregister:
 	mlx5e_devlink_port_unregister(mlx5e_dev);
 err_devlink_unregister:
+	auxiliary_set_drvdata(adev, NULL);
 	mlx5e_destroy_devlink(mlx5e_dev);
 	return err;
 }
@@ -7458,9 +7532,11 @@ static int mlx5e_probe(struct auxiliary_device *adev,
 
 	actual_adev = mlx5_sd_get_adev(mdev, adev);
 	if (actual_adev) {
-		err = _mlx5e_probe(actual_adev);
-		if (err)
-			goto unbind;
+		if (!auxiliary_get_drvdata(actual_adev)) {
+			err = _mlx5e_probe(actual_adev);
+			if (err)
+				goto unbind;
+		}
 		mlx5_sd_put_adev(actual_adev, adev);
 	}
 	return 0;
@@ -7507,6 +7583,7 @@ static void _mlx5e_remove(struct auxiliary_device *adev)
 		priv->profile->cleanup(priv);
 	mlx5e_destroy_netdev(netdev);
 	mlx5e_devlink_port_unregister(mlx5e_dev);
+	auxiliary_set_drvdata(adev, NULL);
 	mlx5e_destroy_devlink(mlx5e_dev);
 }
 

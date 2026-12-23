@@ -186,6 +186,17 @@ bool mlx5_lag_has_sd_group(struct mlx5_lag *ldev)
 	return res;
 }
 
+/* An active LAG over an SD group is SD for all its members, including the
+ * non-SD ones. When the LAG isn't active, only SD group members are SD.
+ */
+static bool mlx5_lag_ldev_is_sd(struct mlx5_lag *ldev,
+				struct mlx5_core_dev *dev)
+{
+	if (__mlx5_lag_is_active(ldev))
+		return mlx5_lag_has_sd_group(ldev);
+	return __mlx5_lag_is_sd(ldev, dev);
+}
+
 bool mlx5_lag_is_sw_managed(struct mlx5_core_dev *dev)
 {
 	struct mlx5_lag *ldev;
@@ -193,7 +204,7 @@ bool mlx5_lag_is_sw_managed(struct mlx5_core_dev *dev)
 
 	rcu_read_lock();
 	ldev = mlx5_lag_dev_rcu(dev);
-	res = ldev && (__mlx5_lag_is_sd(ldev, dev) || ldev->virt_lag);
+	res = ldev && (mlx5_lag_ldev_is_sd(ldev, dev) || ldev->virt_lag);
 	rcu_read_unlock();
 
 	return res;
@@ -247,27 +258,25 @@ EXPORT_SYMBOL(mlx5_cmd_destroy_vport_lag);
 static void mlx5_infer_tx_disabled(struct lag_tracker *tracker, struct mlx5_lag *ldev,
 				   u8 *ports, int *num_disabled)
 {
-	int i;
+	int i, d;
 
 	*num_disabled = 0;
-	mlx5_ldev_for_each(i, 0, ldev)
+	mlx5_lag_for_each_by_index(i, d, ldev)
 		if (!tracker->netdev_state[i].tx_enabled ||
 		    !tracker->netdev_state[i].link_up)
-			ports[(*num_disabled)++] =
-				mlx5_lag_xa_to_dev_idx(ldev, i);
+			ports[(*num_disabled)++] = d;
 }
 
 void mlx5_infer_tx_enabled(struct lag_tracker *tracker, struct mlx5_lag *ldev,
 			   u8 *ports, int *num_enabled)
 {
-	int i;
+	int i, d;
 
 	*num_enabled = 0;
-	mlx5_ldev_for_each(i, 0, ldev)
+	mlx5_lag_for_each_by_index(i, d, ldev)
 		if (tracker->netdev_state[i].tx_enabled &&
 		    tracker->netdev_state[i].link_up)
-			ports[(*num_enabled)++] =
-				mlx5_lag_xa_to_dev_idx(ldev, i);
+			ports[(*num_enabled)++] = d;
 
 	if (*num_enabled == 0)
 		mlx5_infer_tx_disabled(tracker, ldev, ports, num_enabled);
@@ -1342,8 +1351,25 @@ static bool mlx5_lag_check_prereq_filter(struct mlx5_lag *ldev, u32 filter)
 	return true;
 }
 
+/* SD capable port whose group isn't combined, e.g. a secondary is unprobed */
+static bool mlx5_lag_has_uncombined_sd_port(struct mlx5_lag *ldev)
+{
+	struct lag_fn *fn;
+	int i;
+
+	mlx5_ldev_for_each(i, 0, ldev) {
+		fn = mlx5_lag_fn(ldev, i);
+		if (!fn->group_id && mlx5_sd_is_supported(fn->dev))
+			return true;
+	}
+	return false;
+}
+
 bool mlx5_lag_check_prereq(struct mlx5_lag *ldev)
 {
+	if (mlx5_lag_has_uncombined_sd_port(ldev))
+		return false;
+
 	return mlx5_lag_check_prereq_filter(ldev, MLX5_LAG_FILTER_PORTS);
 }
 
@@ -1936,9 +1962,9 @@ static void mlx5_do_bond(struct mlx5_lag *ldev)
 	}
 }
 
-/* The last mdev to unregister will destroy the workqueue before removing the
- * devcom component, and as all the mdevs use the same devcom component we are
- * guaranteed that the devcom is valid while the calling work is running.
+/* A member's handle is unregistered only after the member left the ldev
+ * and ldev->wq was flushed, so the handle returned to a work running on
+ * ldev->wq stays valid until that work returns.
  */
 struct mlx5_devcom_comp_dev *mlx5_lag_get_devcom_comp(struct mlx5_lag *ldev)
 {
@@ -2644,6 +2670,11 @@ void mlx5_lag_remove_mdev(struct mlx5_core_dev *dev)
 	mlx5_ldev_remove_mdev(ldev, dev);
 	mutex_unlock(&ldev->lock);
 	mlx5_devcom_comp_unlock(dev->priv.hca_devcom_comp);
+	/* A work which looked up dev's devcom handle before dev left the ldev
+	 * may still use it. The works take ldev->lock and the devcom
+	 * component lock, so flush only after both are released.
+	 */
+	flush_workqueue(ldev->wq);
 	mlx5_lag_unregister_hca_devcom_comp(dev);
 	mlx5_ldev_put(ldev);
 }
@@ -2772,6 +2803,26 @@ int mlx5_get_next_lag_func(struct mlx5_lag *ldev, int start_idx, u32 filter)
 	return ldev->max_fns;
 }
 
+/* Return the slot of the port with the lowest device index above *dev_idx
+ * and set *dev_idx to it, or -ENOENT if there is none.
+ */
+int mlx5_get_next_lag_func_by_dev_idx(struct mlx5_lag *ldev, int *dev_idx)
+{
+	int next_d = INT_MAX, next = -ENOENT;
+	int i, d;
+
+	mlx5_ldev_for_each(i, 0, ldev) {
+		d = mlx5_lag_xa_to_dev_idx(ldev, i);
+		if (d > *dev_idx && d < next_d) {
+			next_d = d;
+			next = i;
+		}
+	}
+	if (next >= 0)
+		*dev_idx = next_d;
+	return next;
+}
+
 bool mlx5_lag_is_roce(struct mlx5_core_dev *dev)
 {
 	struct mlx5_lag *ldev;
@@ -2864,7 +2915,7 @@ bool mlx5_lag_is_sd(struct mlx5_core_dev *dev)
 
 	rcu_read_lock();
 	ldev = mlx5_lag_dev_rcu(dev);
-	res  = ldev && __mlx5_lag_is_sd(ldev, dev);
+	res  = ldev && mlx5_lag_ldev_is_sd(ldev, dev);
 	rcu_read_unlock();
 
 	return res;
