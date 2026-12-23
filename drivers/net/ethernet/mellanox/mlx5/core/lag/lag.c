@@ -230,25 +230,25 @@ EXPORT_SYMBOL(mlx5_cmd_destroy_vport_lag);
 static void mlx5_infer_tx_disabled(struct lag_tracker *tracker, struct mlx5_lag *ldev,
 				   u8 *ports, int *num_disabled)
 {
-	int i;
+	int i, d;
 
 	*num_disabled = 0;
-	mlx5_ldev_for_each(i, 0, ldev)
+	mlx5_lag_for_each_by_index(i, d, ldev)
 		if (!tracker->netdev_state[i].tx_enabled ||
 		    !tracker->netdev_state[i].link_up)
-			ports[(*num_disabled)++] = i;
+			ports[(*num_disabled)++] = d;
 }
 
 void mlx5_infer_tx_enabled(struct lag_tracker *tracker, struct mlx5_lag *ldev,
 			   u8 *ports, int *num_enabled)
 {
-	int i;
+	int i, d;
 
 	*num_enabled = 0;
-	mlx5_ldev_for_each(i, 0, ldev)
+	mlx5_lag_for_each_by_index(i, d, ldev)
 		if (tracker->netdev_state[i].tx_enabled &&
 		    tracker->netdev_state[i].link_up)
-			ports[(*num_enabled)++] = i;
+			ports[(*num_enabled)++] = d;
 
 	if (*num_enabled == 0)
 		mlx5_infer_tx_disabled(tracker, ldev, ports, num_enabled);
@@ -2675,6 +2675,26 @@ int mlx5_get_next_lag_func(struct mlx5_lag *ldev, int start_idx, u32 filter)
 			return idx;
 	}
 	return ldev->max_fns;
+}
+
+/* Return the slot of the port with the lowest device index above *dev_idx
+ * and set *dev_idx to it, or -ENOENT if there is none.
+ */
+int mlx5_get_next_lag_func_by_dev_idx(struct mlx5_lag *ldev, int *dev_idx)
+{
+	int next_d = INT_MAX, next = -ENOENT;
+	int i, d;
+
+	mlx5_ldev_for_each(i, 0, ldev) {
+		d = mlx5_lag_xa_to_dev_idx(ldev, i);
+		if (d > *dev_idx && d < next_d) {
+			next_d = d;
+			next = i;
+		}
+	}
+	if (next >= 0)
+		*dev_idx = next_d;
+	return next;
 }
 
 bool mlx5_lag_is_roce(struct mlx5_core_dev *dev)
