@@ -2857,9 +2857,6 @@ static void __esw_offloads_unload_rep(struct mlx5_eswitch *esw,
 
 	mlx5_esw_assert_reps_locked(esw);
 
-	if (atomic_read(&rep->rep_data[rep_type].state) != REP_LOADED)
-		return;
-
 	mlx5_devcom_comp_read_lock(esw->devcom);
 	state = atomic_cmpxchg(&rep->rep_data[rep_type].state,
 			       REP_LOADED, REP_REGISTERED);

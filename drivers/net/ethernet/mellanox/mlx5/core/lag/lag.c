@@ -2975,8 +2975,11 @@ static void mlx5_lag_change_teardown(struct mlx5_lag *ldev)
 static void mlx5_lag_disable_change_locked(struct mlx5_core_dev *dev,
 					   struct mlx5_devcom_comp_dev *comp)
 {
+	struct mlx5_devcom_comp_dev *sd_devcom = mlx5_sd_get_devcom(dev);
 	struct mlx5_lag *ldev;
+	struct lag_fn *fn;
 	bool teardown;
+	int i;
 
 	ldev = mlx5_lag_dev(dev);
 	if (!ldev)
@@ -2996,22 +2999,15 @@ static void mlx5_lag_disable_change_locked(struct mlx5_core_dev *dev,
 		if (ldev)
 			mlx5_lag_change_teardown(ldev);
 		mlx5_devcom_comp_downgrade(comp);
+		if (!ldev)
+			return;
 	}
-}
 
-static void mlx5_lag_disable_change_sd(struct mlx5_core_dev *dev,
-				       struct mlx5_devcom_comp_dev *sd_devcom)
-{
-	struct mlx5_lag *ldev;
-	struct lag_fn *fn;
-	int i;
-
-	mlx5_devcom_comp_lock(sd_devcom);
-	ldev = mlx5_lag_dev(dev);
-	if (!ldev)
-		goto out;
+	if (!sd_devcom)
+		return;
 
 	/* Teardown SD shared FDB for this device's group if active */
+	mlx5_devcom_comp_lock(sd_devcom);
 	mutex_lock(&ldev->lock);
 	mlx5_lag_for_each(i, 0, ldev, MLX5_LAG_FILTER_ALL) {
 		fn = mlx5_lag_fn(ldev, i);
@@ -3021,8 +3017,7 @@ static void mlx5_lag_disable_change_sd(struct mlx5_core_dev *dev,
 		}
 	}
 	mutex_unlock(&ldev->lock);
-out:
-	mlx5_devcom_comp_downgrade(sd_devcom);
+	mlx5_devcom_comp_unlock(sd_devcom);
 }
 
 void mlx5_lag_disable_change(struct mlx5_core_dev *dev)
@@ -3044,8 +3039,7 @@ void mlx5_lag_disable_change(struct mlx5_core_dev *dev)
 	mlx5_devcom_comp_read_lock(comp);
 	if (comp)
 		mlx5_lag_disable_change_locked(dev, comp);
-	if (sd_devcom)
-		mlx5_lag_disable_change_sd(dev, sd_devcom);
+	mlx5_devcom_comp_read_lock(sd_devcom);
 
 	if (comp == own)
 		return;
