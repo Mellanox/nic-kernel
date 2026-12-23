@@ -483,6 +483,8 @@ mlx5e_tc_del_flow_meter(struct mlx5_eswitch *esw, struct mlx5_flow_attr *attr)
 {
 	mlx5e_post_meter_cleanup(esw, attr->meter_attr.post_meter);
 	mlx5e_tc_meter_put(attr->meter_attr.meter);
+	attr->meter_attr.meter = NULL;
+	attr->meter_attr.post_meter = NULL;
 }
 
 struct mlx5_flow_handle *
@@ -491,6 +493,7 @@ mlx5e_tc_rule_offload(struct mlx5e_priv *priv,
 		      struct mlx5_flow_attr *attr)
 {
 	struct mlx5_eswitch *esw = priv->mdev->priv.eswitch;
+	struct mlx5_flow_handle *rule;
 	int err;
 
 	if (!is_mdev_switchdev_mode(priv->mdev))
@@ -505,7 +508,11 @@ mlx5e_tc_rule_offload(struct mlx5e_priv *priv,
 			return ERR_PTR(err);
 	}
 
-	return mlx5_eswitch_add_offloaded_rule(esw, spec, attr);
+	rule = mlx5_eswitch_add_offloaded_rule(esw, spec, attr);
+	if (IS_ERR(rule) && attr->meter_attr.meter)
+		mlx5e_tc_del_flow_meter(esw, attr);
+
+	return rule;
 }
 
 void
@@ -687,6 +694,7 @@ void mlx5e_tc_detach_mod_hdr(struct mlx5e_priv *priv,
 	mlx5e_mod_hdr_detach(priv->mdev, get_mod_hdr_table(priv, flow),
 			     attr->mh);
 	attr->mh = NULL;
+	attr->modify_hdr = NULL;
 }
 
 static
@@ -1841,6 +1849,7 @@ extra_split_attr_dests(struct mlx5e_tc_flow *flow,
 	if (err)
 		goto err_post_act_set_handle;
 
+	attr->action |= MLX5_FLOW_CONTEXT_ACTION_MOD_HDR;
 	esw_attr->out_count = split_count;
 	attr->extra_split_ft = mlx5e_tc_post_act_get_ft(post_act);
 	flow->extra_split_attr = attr2;
@@ -1915,6 +1924,83 @@ err_out:
 	return err;
 }
 
+/* State of the flow that mlx5e_tc_add_fdb_flow() changes. It is restored
+ * when it fails, for a flow that is kept for re-offload.
+ */
+struct mlx5e_tc_fdb_flow_state {
+	struct mlx5e_tc_int_port *dest_int_port;
+	int num_mod_hdr_acts;
+	int split_count;
+	int out_count;
+	u32 dest_chain;
+	u32 action;
+	bool slow;
+};
+
+/* Release what mlx5e_tc_add_fdb_flow() attached to the flow and restore the
+ * fields it changed. Each step skips what was not attached.
+ */
+static void mlx5e_tc_fdb_flow_unwind(struct mlx5e_priv *priv,
+				     struct mlx5e_tc_flow *flow,
+				     struct mlx5e_tc_fdb_flow_state *state)
+{
+	struct mlx5e_tc_int_port_priv *int_port_priv;
+	struct mlx5e_tc_mod_hdr_acts *mod_hdr_acts;
+	struct mlx5_flow_attr *attr = flow->attr;
+	struct mlx5_esw_flow_attr *esw_attr;
+	int i;
+
+	int_port_priv = mlx5e_get_int_port_priv(priv);
+	mod_hdr_acts = &attr->parse_attr->mod_hdr_acts;
+	esw_attr = attr->esw_attr;
+
+	mlx5_fc_destroy(get_flow_counter_dev(flow), attr->counter);
+	attr->counter = NULL;
+
+	mlx5e_tc_detach_mod_hdr(priv, flow, attr);
+	if (attr->branch_true)
+		mlx5e_tc_detach_mod_hdr(priv, flow, attr->branch_true);
+	if (attr->branch_false)
+		mlx5e_tc_detach_mod_hdr(priv, flow, attr->branch_false);
+
+	if (flow->extra_split_attr) {
+		mlx5_free_flow_attr_actions(flow, flow->extra_split_attr);
+		kvfree(flow->extra_split_attr->parse_attr);
+		kfree(flow->extra_split_attr);
+		flow->extra_split_attr = NULL;
+		attr->extra_split_ft = NULL;
+	}
+
+	for (i = 0; i < MLX5_MAX_FLOW_FWD_VPORTS; i++)
+		if (esw_attr->dests[i].flags & MLX5_ESW_DEST_ENCAP)
+			mlx5e_detach_encap(priv, flow, attr, i);
+	if (esw_attr->dest_int_port != state->dest_int_port) {
+		mlx5e_tc_int_port_put(int_port_priv, esw_attr->dest_int_port);
+		esw_attr->dest_int_port = state->dest_int_port;
+	}
+
+	if (esw_attr->int_port) {
+		mlx5e_tc_int_port_put(int_port_priv, esw_attr->int_port);
+		esw_attr->int_port = NULL;
+	}
+
+	mlx5e_detach_decap(priv, flow);
+	esw_attr->decap_pkt_reformat = NULL;
+
+	mlx5e_detach_decap_route(priv, flow);
+	if (esw_attr->rx_tun_attr)
+		esw_attr->rx_tun_attr->decap_vport = 0;
+
+	mod_hdr_acts->num_actions = state->num_mod_hdr_acts;
+	esw_attr->split_count = state->split_count;
+	esw_attr->out_count = state->out_count;
+	attr->dest_chain = state->dest_chain;
+	attr->action = state->action;
+	/* An encap of a post action attr sets it when the flow is parsed */
+	if (!state->slow)
+		flow_flag_clear(flow, SLOW);
+}
+
 static int
 mlx5e_tc_add_fdb_flow(struct mlx5e_priv *priv,
 		      struct mlx5e_tc_flow *flow,
@@ -1923,12 +2009,22 @@ mlx5e_tc_add_fdb_flow(struct mlx5e_priv *priv,
 	struct mlx5_eswitch *esw = priv->mdev->priv.eswitch;
 	struct mlx5e_tc_flow_parse_attr *parse_attr;
 	struct mlx5_flow_attr *attr = flow->attr;
+	struct mlx5e_tc_fdb_flow_state state;
 	struct mlx5_esw_flow_attr *esw_attr;
 	u32 max_prio, max_chain;
 	int err = 0;
 
 	parse_attr = attr->parse_attr;
 	esw_attr = attr->esw_attr;
+	state = (struct mlx5e_tc_fdb_flow_state) {
+		.dest_int_port = esw_attr->dest_int_port,
+		.num_mod_hdr_acts = parse_attr->mod_hdr_acts.num_actions,
+		.split_count = esw_attr->split_count,
+		.out_count = esw_attr->out_count,
+		.dest_chain = attr->dest_chain,
+		.action = attr->action,
+		.slow = flow_flag_test(flow, SLOW),
+	};
 
 	/* We check chain range only for tc flows.
 	 * For ft flows, we checked attr->chain was originally 0 and set it to
@@ -2033,14 +2129,23 @@ mlx5e_tc_add_fdb_flow(struct mlx5e_priv *priv,
 
 	if (IS_ERR(flow->rule[0])) {
 		err = PTR_ERR(flow->rule[0]);
-		goto err_out;
+		goto err_act_stats;
 	}
 	flow_flag_set(flow, OFFLOADED);
+	/* Clear the mark of an earlier failed attempt */
+	flow_flag_clear(flow, FAILED);
 
 	return 0;
 
+err_act_stats:
+	mlx5e_tc_act_stats_del_flow(get_act_stats_handle(priv), flow);
 err_out:
 	flow_flag_set(flow, FAILED);
+	/* The FIB and neigh update handlers wait for init_done with
+	 * encap_tbl_lock held, which the unwind takes. They skip a failed flow.
+	 */
+	complete_all(&flow->init_done);
+	mlx5e_tc_fdb_flow_unwind(priv, flow, &state);
 	return err;
 }
 
@@ -4456,10 +4561,9 @@ mlx5_free_flow_attr_actions(struct mlx5e_tc_flow *flow, struct mlx5_flow_attr *a
 	if (attr->action & MLX5_FLOW_CONTEXT_ACTION_COUNT)
 		mlx5_fc_destroy(counter_dev, attr->counter);
 
-	if (attr->action & MLX5_FLOW_CONTEXT_ACTION_MOD_HDR) {
-		mlx5e_mod_hdr_dealloc(&attr->parse_attr->mod_hdr_acts);
+	mlx5e_mod_hdr_dealloc(&attr->parse_attr->mod_hdr_acts);
+	if (attr->action & MLX5_FLOW_CONTEXT_ACTION_MOD_HDR)
 		mlx5e_tc_detach_mod_hdr(flow->priv, flow, attr);
-	}
 
 	if (mlx5e_is_eswitch_flow(flow)) {
 		esw_attr = attr->esw_attr;
@@ -5588,12 +5692,15 @@ void mlx5e_tc_reoffload_flows_work(struct work_struct *work)
 			     reoffload_flows_work);
 	struct mlx5e_tc_flow *flow, *tmp;
 
+	/* sync with concurrent FIB and neigh updates */
+	rtnl_lock();
 	mutex_lock(&rpriv->unready_flows_lock);
 	list_for_each_entry_safe(flow, tmp, &rpriv->unready_flows, unready) {
 		if (!mlx5e_tc_add_fdb_flow(flow->priv, flow, NULL))
 			unready_flow_del(flow);
 	}
 	mutex_unlock(&rpriv->unready_flows_lock);
+	rtnl_unlock();
 }
 
 static int mlx5e_setup_tc_cls_flower(struct mlx5e_priv *priv,
