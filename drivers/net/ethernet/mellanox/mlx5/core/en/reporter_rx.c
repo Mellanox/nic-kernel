@@ -87,7 +87,7 @@ static int mlx5e_rx_reporter_err_icosq_cqe_recover(void *ctx)
 
 	icosq = ctx;
 
-	mutex_lock(&icosq->channel->icosq_recovery_lock);
+	mutex_lock(&icosq->channel->icosq_ctrl_lock);
 
 	/* mlx5e_close_rq cancels this work before RQ and ICOSQ are killed. */
 	rq = &icosq->channel->rq;
@@ -140,12 +140,12 @@ static int mlx5e_rx_reporter_err_icosq_cqe_recover(void *ctx)
 
 	mlx5e_trigger_napi_icosq(icosq->channel);
 
-	mutex_unlock(&icosq->channel->icosq_recovery_lock);
+	mutex_unlock(&icosq->channel->icosq_ctrl_lock);
 
 	return 0;
 out:
 	clear_bit(MLX5E_SQ_STATE_RECOVERING, &icosq->state);
-	mutex_unlock(&icosq->channel->icosq_recovery_lock);
+	mutex_unlock(&icosq->channel->icosq_ctrl_lock);
 	return err;
 }
 
@@ -162,10 +162,13 @@ static int mlx5e_rx_reporter_err_rq_cqe_recover(void *ctx)
 
 	mlx5e_activate_rq(rq);
 	rq->stats->recover++;
-	if (rq->channel)
+	if (rq->channel) {
+		mutex_lock(&rq->channel->icosq_ctrl_lock);
 		mlx5e_trigger_napi_icosq(rq->channel);
-	else
+		mutex_unlock(&rq->channel->icosq_ctrl_lock);
+	} else {
 		mlx5e_trigger_napi_sched(rq->cq.napi);
+	}
 	return 0;
 }
 
@@ -657,12 +660,12 @@ void mlx5e_reporter_icosq_cqe_err(struct mlx5e_icosq *icosq)
 
 void mlx5e_reporter_icosq_suspend_recovery(struct mlx5e_channel *c)
 {
-	mutex_lock(&c->icosq_recovery_lock);
+	mutex_lock(&c->icosq_ctrl_lock);
 }
 
 void mlx5e_reporter_icosq_resume_recovery(struct mlx5e_channel *c)
 {
-	mutex_unlock(&c->icosq_recovery_lock);
+	mutex_unlock(&c->icosq_ctrl_lock);
 }
 
 #define MLX5E_REPORTER_RX_GRACEFUL_PERIOD 500
