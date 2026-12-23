@@ -2471,7 +2471,7 @@ void mlx5_esw_reps_unblock(struct mlx5_eswitch *esw)
 
 static void esw_mode_change(struct mlx5_eswitch *esw, u16 mode)
 {
-	mlx5_devcom_comp_assert_locked(esw->dev->priv.hca_devcom_comp);
+	mlx5_devcom_comp_assert_read_held(esw->dev->priv.hca_devcom_comp);
 	mlx5_esw_reps_unblock(esw);
 	if (esw->dev->priv.flags & MLX5_PRIV_FLAGS_DISABLE_IB_ADEV ||
 	    mlx5_core_mp_enabled(esw->dev)) {
@@ -2853,10 +2853,19 @@ static int __esw_offloads_load_rep(struct mlx5_eswitch *esw,
 static void __esw_offloads_unload_rep(struct mlx5_eswitch *esw,
 				      struct mlx5_eswitch_rep *rep, u8 rep_type)
 {
+	int state;
+
 	mlx5_esw_assert_reps_locked(esw);
 
-	if (atomic_cmpxchg(&rep->rep_data[rep_type].state,
-			   REP_LOADED, REP_REGISTERED) == REP_LOADED) {
+	if (atomic_read(&rep->rep_data[rep_type].state) != REP_LOADED)
+		return;
+
+	mlx5_devcom_comp_read_lock(esw->devcom);
+	state = atomic_cmpxchg(&rep->rep_data[rep_type].state,
+			       REP_LOADED, REP_REGISTERED);
+	mlx5_devcom_comp_read_unlock(esw->devcom);
+
+	if (state == REP_LOADED) {
 		if (rep_type == REP_ETH)
 			__esw_offloads_unload_rep(esw, rep, REP_IB);
 		esw->offloads.rep_ops[rep_type]->unload(rep);
@@ -3595,7 +3604,7 @@ static int mlx5_esw_offloads_devcom_event(int event,
 
 		esw->num_peers++;
 		peer_esw->num_peers++;
-		mlx5_devcom_comp_set_ready(esw->devcom, true);
+		mlx5_devcom_comp_set_ready(peer_esw->devcom, true);
 		break;
 
 	case ESW_OFFLOADS_DEVCOM_UNPAIR:
@@ -3605,7 +3614,7 @@ static int mlx5_esw_offloads_devcom_event(int event,
 		peer_esw->num_peers--;
 		esw->num_peers--;
 		if (!esw->num_peers && !peer_esw->num_peers)
-			mlx5_devcom_comp_set_ready(esw->devcom, false);
+			mlx5_devcom_comp_set_ready(peer_esw->devcom, false);
 		xa_erase(&peer_esw->paired, esw_i);
 		xa_erase(&esw->paired, peer_esw_i);
 		mlx5_esw_offloads_unpair(peer_esw, esw);
@@ -3853,73 +3862,6 @@ static int esw_offloads_metadata_init(struct mlx5_eswitch *esw)
 
 metadata_err:
 	esw_offloads_metadata_uninit(esw);
-	return err;
-}
-
-/* Deferred metadata init for SD devices: allocate vport metadata and
- * refresh the ingress ACL for every vport whose ACL was created with
- * metadata=0 in esw_create_offloads_acl_tables() / esw_vport_setup().
- *
- * No Rep is loaded at this point ==> no Rep net-dev exists, so no need
- * to take rtnl lock.
- *
- * Safe to call multiple times - subsequent calls are no-ops.
- */
-int mlx5_esw_offloads_init_deferred_metadata(struct mlx5_eswitch *esw)
-{
-	struct mlx5_vport *manager, *vport;
-	unsigned long i;
-	int err;
-
-	if (!mlx5_eswitch_vport_match_metadata_enabled(esw))
-		return 0;
-
-	manager = mlx5_eswitch_get_vport(esw, esw->manager_vport);
-	if (IS_ERR(manager))
-		return PTR_ERR(manager);
-
-	/* Sanity check: skip if metadata was already initialized */
-	if (manager->default_metadata)
-		return 0;
-
-	err = esw_offloads_metadata_init(esw);
-	if (err)
-		return err;
-
-	mutex_lock(&esw->state_lock);
-	/* Manager vport doesn't have a rep/netdev loaded but its ingress ACL
-	 * was programmed with metadata=0 - refresh it explicitly.
-	 */
-	err = mlx5_esw_acl_ingress_vport_metadata_update(esw,
-							 esw->manager_vport,
-							 0);
-	if (err)
-		goto err_acl;
-
-	/* UPLINK is never marked enabled but its ACL is programmed in
-	 * esw_create_offloads_acl_tables(); refresh it explicitly.
-	 */
-	err = mlx5_esw_acl_ingress_vport_metadata_update(esw, MLX5_VPORT_UPLINK,
-							 0);
-	if (err)
-		goto err_acl;
-
-	mlx5_esw_for_each_vport(esw, i, vport) {
-		if (!vport || !vport->enabled)
-			continue;
-		err = mlx5_esw_acl_ingress_vport_metadata_update(esw,
-								 vport->vport,
-								 0);
-		if (err)
-			goto err_acl;
-	}
-
-	mutex_unlock(&esw->state_lock);
-	return 0;
-
-err_acl:
-	esw_offloads_metadata_uninit(esw);
-	mutex_unlock(&esw->state_lock);
 	return err;
 }
 
@@ -4288,14 +4230,9 @@ int esw_offloads_enable(struct mlx5_eswitch *esw)
 	if (err)
 		goto err_roce;
 
-	/* SD devices defer metadata init until SD is ready and
-	 * mlx5_sd_pf_num_get() can return the correct pf_num.
-	 */
-	if (!mlx5_get_sd(esw->dev)) {
-		err = esw_offloads_metadata_init(esw);
-		if (err)
-			goto err_metadata;
-	}
+	err = esw_offloads_metadata_init(esw);
+	if (err)
+		goto err_metadata;
 
 	err = esw_set_passing_vport_metadata(esw, true);
 	if (err)
@@ -4624,11 +4561,10 @@ int mlx5_devlink_eswitch_mode_set(struct devlink *devlink, u16 mode,
 		return 0;
 
 	mlx5_lag_disable_change(esw->dev);
-	mlx5_devcom_comp_lock(esw->dev->priv.hca_devcom_comp);
 	err = mlx5_esw_try_lock(esw);
 	if (err < 0) {
 		NL_SET_ERR_MSG_MOD(extack, "Can't change mode, E-Switch is busy");
-		goto unlock_hca;
+		goto enable_lag;
 	}
 	cur_mlx5_mode = err;
 	err = 0;
@@ -4691,8 +4627,7 @@ skip:
 	esw->eswitch_operation_in_progress = false;
 unlock:
 	mlx5_esw_unlock(esw);
-unlock_hca:
-	mlx5_devcom_comp_unlock(esw->dev->priv.hca_devcom_comp);
+enable_lag:
 	mlx5_lag_enable_change(esw->dev);
 	/* Shared FDB activation is creating LAG which is changing reps. */
 	if (!err)

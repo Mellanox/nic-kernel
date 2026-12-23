@@ -41,6 +41,7 @@ struct mlx5_devcom_comp {
 	bool ready;
 	struct rw_semaphore sem;
 	struct lock_class_key lock_key;
+	struct ida index_ida;
 };
 
 struct mlx5_devcom_comp_dev {
@@ -48,6 +49,8 @@ struct mlx5_devcom_comp_dev {
 	struct mlx5_devcom_comp *comp;
 	struct mlx5_devcom_dev *devc;
 	void __rcu *data;
+	int index;
+	struct kref ref;
 };
 
 static bool devcom_dev_exists(struct mlx5_core_dev *dev)
@@ -78,18 +81,21 @@ mlx5_devcom_dev_alloc(struct mlx5_core_dev *dev)
 struct mlx5_devcom_dev *
 mlx5_devcom_register_device(struct mlx5_core_dev *dev)
 {
-	struct mlx5_devcom_dev *devc = NULL;
+	struct mlx5_devcom_dev *devc;
 
 	mutex_lock(&dev_list_lock);
 
 	if (devcom_dev_exists(dev)) {
 		mlx5_core_err(dev, "devcom device already exists");
+		devc = ERR_PTR(-EEXIST);
 		goto out;
 	}
 
 	devc = mlx5_devcom_dev_alloc(dev);
-	if (!devc)
+	if (!devc) {
+		devc = ERR_PTR(-ENOMEM);
 		goto out;
+	}
 
 	list_add_tail(&devc->list, &devcom_dev_list);
 out:
@@ -137,6 +143,7 @@ mlx5_devcom_comp_alloc(u64 id, const struct mlx5_devcom_match_attr *attr,
 	lockdep_set_class(&comp->sem, &comp->lock_key);
 	kref_init(&comp->ref);
 	INIT_LIST_HEAD(&comp->comp_dev_list_head);
+	ida_init(&comp->index_ida);
 
 	return comp;
 }
@@ -150,6 +157,7 @@ mlx5_devcom_comp_release(struct kref *ref)
 	list_del(&comp->comp_list);
 	mutex_unlock(&comp_list_lock);
 	lockdep_unregister_key(&comp->lock_key);
+	ida_destroy(&comp->index_ida);
 	kfree(comp);
 }
 
@@ -164,10 +172,17 @@ devcom_alloc_comp_dev(struct mlx5_devcom_dev *devc,
 	if (!devcom)
 		return NULL;
 
+	devcom->index = ida_alloc(&comp->index_ida, GFP_KERNEL);
+	if (devcom->index < 0) {
+		kfree(devcom);
+		return NULL;
+	}
+
 	kref_get(&devc->ref);
 	devcom->devc = devc;
 	devcom->comp = comp;
 	rcu_assign_pointer(devcom->data, data);
+	kref_init(&devcom->ref);
 
 	down_write(&comp->sem);
 	list_add_tail(&devcom->list, &comp->comp_dev_list_head);
@@ -175,6 +190,19 @@ devcom_alloc_comp_dev(struct mlx5_devcom_dev *devc,
 	up_write(&comp->sem);
 
 	return devcom;
+}
+
+static void
+devcom_comp_dev_release(struct kref *ref)
+{
+	struct mlx5_devcom_comp_dev *devcom;
+	struct mlx5_devcom_comp *comp;
+
+	devcom = container_of(ref, struct mlx5_devcom_comp_dev, ref);
+	comp = devcom->comp;
+
+	kfree(devcom);
+	kref_put(&comp->ref, mlx5_devcom_comp_release);
 }
 
 static void
@@ -187,9 +215,11 @@ devcom_free_comp_dev(struct mlx5_devcom_comp_dev *devcom)
 	WRITE_ONCE(comp->nr_devs, comp->nr_devs - 1);
 	up_write(&comp->sem);
 
+	ida_free(&comp->index_ida, devcom->index);
 	kref_put(&devcom->devc->ref, mlx5_devcom_dev_release);
-	kfree(devcom);
-	kref_put(&comp->ref, mlx5_devcom_comp_release);
+	devcom->devc = NULL;
+	RCU_INIT_POINTER(devcom->data, NULL);
+	kref_put(&devcom->ref, devcom_comp_dev_release);
 }
 
 static bool
@@ -283,11 +313,36 @@ void mlx5_devcom_unregister_component(struct mlx5_devcom_comp_dev *devcom)
 	devcom_free_comp_dev(devcom);
 }
 
+/* The caller must ensure @devcom isn't unregistered concurrently. */
+struct mlx5_devcom_comp_dev *
+mlx5_devcom_comp_dev_get(struct mlx5_devcom_comp_dev *devcom)
+{
+	if (devcom)
+		kref_get(&devcom->ref);
+	return devcom;
+}
+
+void mlx5_devcom_comp_dev_put(struct mlx5_devcom_comp_dev *devcom)
+{
+	if (!devcom)
+		return;
+
+	kref_put(&devcom->ref, devcom_comp_dev_release);
+}
+
 int mlx5_devcom_comp_get_size(struct mlx5_devcom_comp_dev *devcom)
 {
 	struct mlx5_devcom_comp *comp = devcom->comp;
 
 	return READ_ONCE(comp->nr_devs);
+}
+
+int mlx5_devcom_comp_get_index(struct mlx5_devcom_comp_dev *devcom)
+{
+	if (!devcom)
+		return -ENODEV;
+
+	return devcom->index;
 }
 
 int mlx5_devcom_locked_send_event(struct mlx5_devcom_comp_dev *devcom,
@@ -482,4 +537,18 @@ void mlx5_devcom_comp_assert_locked(struct mlx5_devcom_comp_dev *devcom)
 	if (!devcom)
 		return;
 	lockdep_assert_held_write(&devcom->comp->sem);
+}
+
+void mlx5_devcom_comp_downgrade(struct mlx5_devcom_comp_dev *devcom)
+{
+	if (!devcom)
+		return;
+	downgrade_write(&devcom->comp->sem);
+}
+
+void mlx5_devcom_comp_assert_read_held(struct mlx5_devcom_comp_dev *devcom)
+{
+	if (!devcom)
+		return;
+	lockdep_assert_held_read(&devcom->comp->sem);
 }

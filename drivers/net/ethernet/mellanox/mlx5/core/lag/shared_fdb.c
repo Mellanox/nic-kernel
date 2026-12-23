@@ -41,12 +41,6 @@ bool mlx5_lag_shared_fdb_supported_filter(struct mlx5_lag *ldev, u32 filter)
 	return ret;
 }
 
-bool mlx5_lag_shared_fdb_supported(struct mlx5_lag *ldev)
-{
-	return mlx5_lag_shared_fdb_supported_filter(ldev,
-						    MLX5_LAG_FILTER_PORTS);
-}
-
 static int mlx5_lag_create_single_fdb_filter(struct mlx5_lag *ldev, u32 filter)
 {
 	int master_idx = mlx5_lag_get_dev_index_by_seq_filter(ldev, MLX5_LAG_P1,
@@ -192,6 +186,60 @@ void mlx5_lag_destroy_single_fdb(struct mlx5_lag *ldev)
 	mlx5_lag_destroy_single_fdb_filter(ldev, MLX5_LAG_FILTER_ALL);
 }
 
+static int mlx5_lag_shared_fdb_activate(struct mlx5_lag *ldev,
+					struct lag_tracker *tracker,
+					enum mlx5_lag_mode mode, u32 filter,
+					struct mlx5_core_dev *master)
+{
+	struct lag_fn *fn;
+	int err, i;
+
+	if (filter == MLX5_LAG_FILTER_PORTS || filter == MLX5_LAG_FILTER_ALL)
+		return mlx5_activate_lag(ldev, tracker, mode, true);
+
+	err = mlx5_lag_create_single_fdb_filter(ldev, filter);
+	if (err)
+		return err;
+
+	mlx5_lag_for_each(i, 0, ldev, filter) {
+		fn = mlx5_lag_fn(ldev, i);
+		fn->sd_fdb_active = true;
+	}
+	BLOCKING_INIT_NOTIFIER_HEAD(&master->priv.lag_nh);
+	return 0;
+}
+
+static int mlx5_lag_shared_fdb_deactivate(struct mlx5_lag *ldev, u32 filter)
+{
+	struct lag_fn *fn;
+	int i;
+
+	if (filter == MLX5_LAG_FILTER_PORTS || filter == MLX5_LAG_FILTER_ALL)
+		return mlx5_deactivate_lag(ldev);
+
+	mlx5_lag_for_each(i, 0, ldev, filter) {
+		fn = mlx5_lag_fn(ldev, i);
+		fn->sd_fdb_active = false;
+	}
+	mlx5_lag_destroy_single_fdb_filter(ldev, filter);
+	return 0;
+}
+
+static int mlx5_lag_shared_fdb_enable_ib(struct mlx5_lag *ldev,
+					 struct mlx5_core_dev *master,
+					 u32 filter)
+{
+	int err;
+
+	mlx5_lag_rescan_dev_locked(ldev, master, true);
+	err = mlx5_lag_reload_ib_reps_from_locked(ldev, 0, filter, false);
+	if (err) {
+		mlx5_core_err(master, "Failed to enable lag\n");
+		mlx5_lag_rescan_dev_locked(ldev, master, false);
+	}
+	return err;
+}
+
 /**
  * mlx5_lag_shared_fdb_create - Create shared FDB LAG
  * @ldev: LAG device
@@ -216,9 +264,7 @@ int mlx5_lag_shared_fdb_create(struct mlx5_lag *ldev,
 	int idx = mlx5_lag_get_dev_index_by_seq_filter(ldev, MLX5_LAG_P1,
 						       filter);
 	struct mlx5_core_dev *dev0;
-	struct lag_fn *fn;
 	int err;
-	int i;
 
 	if (idx < 0)
 		return -EINVAL;
@@ -227,52 +273,32 @@ int mlx5_lag_shared_fdb_create(struct mlx5_lag *ldev,
 
 	mlx5_lag_remove_devices_filter(ldev, filter);
 
-	if (filter == MLX5_LAG_FILTER_PORTS || filter == MLX5_LAG_FILTER_ALL) {
-		err = mlx5_activate_lag(ldev, tracker, mode, true);
-		if (err) {
+	err = mlx5_lag_shared_fdb_activate(ldev, tracker, mode, filter, dev0);
+	if (err) {
+		if (filter == MLX5_LAG_FILTER_PORTS ||
+		    filter == MLX5_LAG_FILTER_ALL)
 			mlx5_core_warn(dev0,
 				       "Failed to create LAG in shared FDB mode (%d)\n",
 				       err);
-			goto err_add_devices;
-		}
-	} else {
-		err = mlx5_lag_create_single_fdb_filter(ldev, group_id);
-		if (err) {
+		else
 			mlx5_core_warn(dev0,
 				       "Failed to create SD shared FDB (%d)\n",
 				       err);
-			goto err_add_devices;
-		}
-		mlx5_lag_for_each(i, 0, ldev, filter) {
-			fn = mlx5_lag_fn(ldev, i);
-			fn->sd_fdb_active = true;
-		}
-		BLOCKING_INIT_NOTIFIER_HEAD(&dev0->priv.lag_nh);
+		goto err_add_devices;
 	}
 
-	mlx5_lag_rescan_dev_locked(ldev, dev0, true);
-	err = mlx5_lag_reload_ib_reps_from_locked(ldev, 0, filter, false);
-	if (err) {
-		mlx5_core_err(dev0, "Failed to enable lag\n");
-		goto err_rescan_drivers;
-	}
+	err = mlx5_lag_shared_fdb_enable_ib(ldev, dev0, filter);
+	if (err)
+		goto err_deactivate;
 
 	if (filter == MLX5_LAG_FILTER_PORTS || filter == MLX5_LAG_FILTER_ALL)
 		mlx5_lag_set_vports_agg_speed(ldev);
 	return 0;
 
-err_rescan_drivers:
-	mlx5_lag_rescan_dev_locked(ldev, dev0, false);
-	if (filter == MLX5_LAG_FILTER_PORTS || filter == MLX5_LAG_FILTER_ALL) {
-		mlx5_deactivate_lag(ldev);
-	} else {
-		mlx5_lag_for_each(i, 0, ldev, filter) {
-			fn = mlx5_lag_fn(ldev, i);
-			fn->sd_fdb_active = false;
-		}
-		mlx5_lag_destroy_single_fdb_filter(ldev, group_id);
+err_deactivate:
+	mlx5_lag_shared_fdb_deactivate(ldev, filter);
+	if (filter != MLX5_LAG_FILTER_PORTS && filter != MLX5_LAG_FILTER_ALL)
 		mlx5_lag_unload_reps_from_locked(ldev, filter);
-	}
 err_add_devices:
 	mlx5_lag_add_devices_filter(ldev, filter);
 	mlx5_lag_reload_ib_reps_from_locked(ldev, 0, filter, true);
@@ -282,27 +308,170 @@ err_add_devices:
 void mlx5_lag_shared_fdb_destroy(struct mlx5_lag *ldev, u32 group_id)
 {
 	u32 filter = group_id ? group_id : MLX5_LAG_FILTER_ALL;
-	struct lag_fn *fn;
 	int err;
-	int i;
 
 	mlx5_lag_remove_devices_filter(ldev, filter);
 
-	if (filter == MLX5_LAG_FILTER_PORTS || filter == MLX5_LAG_FILTER_ALL) {
-		err = mlx5_deactivate_lag(ldev);
-		if (err)
-			return;
-	} else {
-		mlx5_lag_for_each(i, 0, ldev, filter) {
-			fn = mlx5_lag_fn(ldev, i);
-			fn->sd_fdb_active = false;
-		}
-		mlx5_lag_destroy_single_fdb_filter(ldev, group_id);
+	err = mlx5_lag_shared_fdb_deactivate(ldev, filter);
+	if (err)
+		return;
+	if (filter != MLX5_LAG_FILTER_PORTS && filter != MLX5_LAG_FILTER_ALL)
 		mlx5_lag_unload_reps_from_locked(ldev, filter);
-	}
 
 	mlx5_lag_add_devices_filter(ldev, filter);
 	mlx5_lag_reload_ib_reps_from_locked(ldev,
 					    MLX5_PRIV_FLAGS_DISABLE_ALL_ADEV,
 					    filter, true);
+}
+
+/* Like mlx5_lag_shared_fdb_destroy() for a bond of ports without an SD
+ * group: a failed reload doesn't take the RDMA device away again.
+ */
+static void mlx5_lag_sd_bond_restore_port(struct mlx5_lag *ldev,
+					  struct mlx5_core_dev *dev)
+{
+	mlx5_lag_rescan_dev_locked(ldev, dev, true);
+	mlx5_lag_reload_ib_reps_from_locked(ldev,
+					    MLX5_PRIV_FLAGS_DISABLE_ALL_ADEV,
+					    MLX5_LAG_FILTER_PORTS, true);
+}
+
+/* Restore the group roots before re-registering their RDMA devices. Ethernet
+ * representors and the flow tables they own stay alive throughout the change.
+ * A port which isn't part of an SD group only gets its RDMA device back.
+ */
+static void mlx5_lag_sd_bond_restore(struct mlx5_lag *ldev)
+{
+	struct lag_fn *fn;
+	int err, i;
+
+	mlx5_ldev_for_each(i, 0, ldev) {
+		fn = mlx5_lag_fn(ldev, i);
+		if (!fn->group_id) {
+			mlx5_lag_sd_bond_restore_port(ldev, fn->dev);
+			continue;
+		}
+
+		if (!mlx5_lag_shared_fdb_supported_filter(ldev, fn->group_id))
+			continue;
+
+		err = mlx5_lag_shared_fdb_activate(ldev, NULL,
+						   MLX5_LAG_MODE_NONE,
+						   fn->group_id, fn->dev);
+		if (err)
+			goto err_group;
+
+		err = mlx5_lag_shared_fdb_enable_ib(ldev, fn->dev,
+						    fn->group_id);
+		if (!err)
+			continue;
+
+		mlx5_lag_shared_fdb_deactivate(ldev, fn->group_id);
+err_group:
+		/* As after a failed mlx5_lag_shared_fdb_create(): the VF and
+		 * SF representors need the shared FDB, and each function gets
+		 * an RDMA device of its own.
+		 */
+		mlx5_lag_unload_reps_from_locked(ldev, fn->group_id);
+		mlx5_lag_add_devices_filter(ldev, fn->group_id);
+		mlx5_lag_reload_ib_reps_from_locked(ldev, 0, fn->group_id,
+						    true);
+		mlx5_core_warn(fn->dev,
+			       "Failed to restore port after SD bond (%d)\n",
+			       err);
+	}
+}
+
+/* The Ethernet representors stay loaded while the FDB root moves, and the
+ * rules which were offloaded through them stay in the FDB of their own
+ * eswitch. The FDB of the bond master is the root before and after, the
+ * rules of the other functions may no longer be hit.
+ *
+ * A NIC without SD leaves the rules the same way when its uplinks are bonded
+ * with a shared FDB and when it enters MPESW, without the warning.
+ */
+static void mlx5_lag_sd_bond_warn_flows(struct mlx5_lag *ldev,
+					const char *change)
+{
+	int master_idx = mlx5_lag_get_dev_index_by_seq(ldev, MLX5_LAG_P1);
+	struct mlx5_core_dev *dev;
+	int i;
+
+	mlx5_lag_for_each(i, 0, ldev, MLX5_LAG_FILTER_ALL) {
+		if (i == master_idx)
+			continue;
+
+		dev = mlx5_lag_fn(ldev, i)->dev;
+		if (!atomic64_read(&dev->priv.eswitch->offloads.num_flows))
+			continue;
+
+		mlx5_core_warn(dev,
+			       "TC rules offloaded before the SD bond was %s may no longer be hit, add them again\n",
+			       change);
+	}
+}
+
+int mlx5_lag_sd_bond_create(struct mlx5_lag *ldev, struct lag_tracker *tracker)
+{
+	int idx = mlx5_lag_get_dev_index_by_seq(ldev, MLX5_LAG_P1);
+	struct mlx5_core_dev *master;
+	struct lag_fn *fn;
+	int err, i;
+
+	if (idx < 0)
+		return -EINVAL;
+	master = mlx5_lag_fn(ldev, idx)->dev;
+
+	/* RDMA teardown must still see the old group masters and notifier
+	 * heads, including when the combined FDB uses a different master.
+	 */
+	mlx5_lag_remove_devices_filter(ldev, MLX5_LAG_FILTER_ALL);
+	mlx5_ldev_for_each(i, 0, ldev) {
+		fn = mlx5_lag_fn(ldev, i);
+		if (fn->sd_fdb_active)
+			mlx5_lag_shared_fdb_deactivate(ldev, fn->group_id);
+	}
+
+	/* No LAG is left in firmware after a failure here, with one
+	 * exception: mlx5_create_lag() only logs when it can't destroy the
+	 * LAG after a failed single FDB setup. The error doesn't tell that
+	 * apart, so the group FDBs are restored then as well, as the devices
+	 * are added back after a failed mlx5_lag_shared_fdb_create().
+	 */
+	err = mlx5_lag_shared_fdb_activate(ldev, tracker, MLX5_LAG_MODE_SRIOV,
+					   MLX5_LAG_FILTER_ALL, master);
+	if (err)
+		goto restore;
+
+	err = mlx5_lag_shared_fdb_enable_ib(ldev, master, MLX5_LAG_FILTER_ALL);
+	if (err) {
+		/* Firmware still has the LAG if this fails. Don't restore
+		 * the group FDBs then, see mlx5_lag_sd_bond_destroy().
+		 */
+		if (mlx5_lag_shared_fdb_deactivate(ldev, MLX5_LAG_FILTER_ALL))
+			return err;
+		goto restore;
+	}
+
+	mlx5_lag_set_vports_agg_speed(ldev);
+	mlx5_lag_sd_bond_warn_flows(ldev, "created");
+	return 0;
+
+restore:
+	mlx5_lag_sd_bond_restore(ldev);
+	return err;
+}
+
+void mlx5_lag_sd_bond_destroy(struct mlx5_lag *ldev)
+{
+	mlx5_lag_reset_vports_speed(ldev);
+	mlx5_lag_remove_devices_filter(ldev, MLX5_LAG_FILTER_ALL);
+	/* Firmware still has the LAG if this fails. Stop here, like
+	 * mlx5_lag_shared_fdb_destroy().
+	 */
+	if (mlx5_lag_shared_fdb_deactivate(ldev, MLX5_LAG_FILTER_ALL))
+		return;
+
+	mlx5_lag_sd_bond_restore(ldev);
+	mlx5_lag_sd_bond_warn_flows(ldev, "removed");
 }

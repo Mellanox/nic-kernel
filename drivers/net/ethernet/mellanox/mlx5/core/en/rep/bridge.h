@@ -8,13 +8,13 @@
 
 #if IS_ENABLED(CONFIG_MLX5_BRIDGE)
 
-void mlx5e_rep_bridge_init(struct mlx5e_priv *priv);
-void mlx5e_rep_bridge_cleanup(struct mlx5e_priv *priv);
+void mlx5e_rep_bridge_init(struct mlx5_core_dev *mdev);
+void mlx5e_rep_bridge_cleanup(struct mlx5_core_dev *mdev);
 
 #else /* CONFIG_MLX5_BRIDGE */
 
-static inline void mlx5e_rep_bridge_init(struct mlx5e_priv *priv) {}
-static inline void mlx5e_rep_bridge_cleanup(struct mlx5e_priv *priv) {}
+static inline void mlx5e_rep_bridge_init(struct mlx5_core_dev *mdev) {}
+static inline void mlx5e_rep_bridge_cleanup(struct mlx5_core_dev *mdev) {}
 
 #endif /* CONFIG_MLX5_BRIDGE */
 

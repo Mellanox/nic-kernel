@@ -1358,7 +1358,7 @@ static int mlx5e_uplink_rep_enable(struct mlx5e_priv *priv)
 	mlx5_notifier_register(mdev, &priv->events_nb);
 	mlx5e_dcbnl_initialize(priv);
 	mlx5e_dcbnl_init_app(priv);
-	mlx5e_rep_bridge_init(priv);
+	mlx5e_rep_bridge_init(mdev);
 
 	netdev->wanted_features |= NETIF_F_HW_TC;
 
@@ -1388,7 +1388,7 @@ static void mlx5e_uplink_rep_disable(struct mlx5e_priv *priv)
 
 	/* clean-up uplink's mpfs mac table */
 	queue_work(priv->wq, &priv->set_rx_mode_work);
-	mlx5e_rep_bridge_cleanup(priv);
+	mlx5e_rep_bridge_cleanup(mdev);
 	mlx5e_dcbnl_delete_app(priv);
 	mlx5_notifier_unregister(mdev, &priv->events_nb);
 	mlx5e_rep_tc_disable(priv);
@@ -1485,8 +1485,15 @@ mlx5e_vport_uplink_rep_load(struct mlx5_core_dev *dev, struct mlx5_eswitch_rep *
 	int err;
 
 	netdev = mlx5_uplink_netdev_get(dev);
-	if (!netdev)
+	if (!netdev) {
+		/* An SD secondary shares the primary's uplink. The primary
+		 * may get its netdev later. Set up bridge offload for the
+		 * VF and SF representors in either case.
+		 */
+		if (mlx5_get_sd(dev))
+			mlx5e_rep_bridge_init(dev);
 		return 0;
+	}
 
 	/* must not use netdev_priv(netdev), it might not be initialized yet */
 	rpriv->netdev = netdev;
@@ -1586,6 +1593,16 @@ err_destroy_netdev:
 	return err;
 }
 
+static void mlx5e_rep_set_priv(struct mlx5_eswitch_rep *rep,
+			       struct mlx5e_rep_priv *rpriv)
+{
+	struct mlx5_devcom_comp_dev *devcom = rep->esw->devcom;
+
+	mlx5_devcom_comp_read_lock(devcom);
+	rep->rep_data[REP_ETH].priv = rpriv;
+	mlx5_devcom_comp_read_unlock(devcom);
+}
+
 static int
 mlx5e_vport_rep_load(struct mlx5_core_dev *dev, struct mlx5_eswitch_rep *rep)
 {
@@ -1598,16 +1615,18 @@ mlx5e_vport_rep_load(struct mlx5_core_dev *dev, struct mlx5_eswitch_rep *rep)
 
 	/* rpriv->rep to be looked up when profile->init() is called */
 	rpriv->rep = rep;
-	rep->rep_data[REP_ETH].priv = rpriv;
 	INIT_LIST_HEAD(&rpriv->vport_sqs_list);
+	mlx5e_rep_set_priv(rep, rpriv);
 
 	if (rep->vport == MLX5_VPORT_UPLINK)
 		err = mlx5e_vport_uplink_rep_load(dev, rep);
 	else
 		err = mlx5e_vport_vf_rep_load(dev, rep);
 
-	if (err)
+	if (err) {
+		mlx5e_rep_set_priv(rep, NULL);
 		kvfree(rpriv);
+	}
 
 	return err;
 }
@@ -1621,6 +1640,9 @@ mlx5e_vport_rep_unload(struct mlx5_eswitch_rep *rep)
 	void *ppriv;
 
 	if (!netdev) {
+		/* See mlx5e_vport_uplink_rep_load(). */
+		if (rep->vport == MLX5_VPORT_UPLINK)
+			mlx5e_rep_bridge_cleanup(rep->esw->dev);
 		ppriv = rpriv;
 		goto free_ppriv;
 	}
@@ -1638,6 +1660,7 @@ mlx5e_vport_rep_unload(struct mlx5_eswitch_rep *rep)
 	priv->profile->cleanup(priv);
 	mlx5e_destroy_netdev(netdev);
 free_ppriv:
+	mlx5e_rep_set_priv(rep, NULL);
 	kvfree(ppriv); /* mlx5e_rep_priv */
 }
 
@@ -1729,6 +1752,9 @@ static int mlx5e_vport_rep_event(struct mlx5_eswitch *esw,
 				 void *data)
 {
 	int err = 0;
+
+	if (!mlx5e_rep_to_rep_priv(rep))
+		return 0;
 
 	if (event == MLX5_SWITCHDEV_EVENT_PAIR)
 		err = mlx5e_vport_rep_event_pair(esw, rep, data);

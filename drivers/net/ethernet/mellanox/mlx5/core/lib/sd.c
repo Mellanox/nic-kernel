@@ -12,11 +12,6 @@
 #include <linux/mlx5/vport.h>
 #include <linux/debugfs.h>
 
-#define sd_info(__dev, format, ...) \
-	dev_info((__dev)->device, "Socket-Direct: " format, ##__VA_ARGS__)
-#define sd_warn(__dev, format, ...) \
-	dev_warn((__dev)->device, "Socket-Direct: " format, ##__VA_ARGS__)
-
 struct mlx5_sd {
 	u32 group_id;
 	u8 group_size;
@@ -25,6 +20,9 @@ struct mlx5_sd {
 	u8 state;
 	bool primary;
 	bool fw_silents_secondaries;
+	bool eth_bound;
+	bool leaving;
+	struct auxiliary_device *eth_adev;
 	union {
 		struct { /* primary */
 			struct mlx5_core_dev *secondaries[MLX5_SD_MAX_GROUP_SZ - 1];
@@ -93,21 +91,17 @@ int mlx5_sd_pf_num_get(struct mlx5_core_dev *dev)
 {
 	struct mlx5_sd *sd = mlx5_get_sd(dev);
 	int pf_num = mlx5_get_dev_index(dev);
-	struct mlx5_core_dev *pos;
-	int i;
+	int idx;
 
 	if (!sd)
-		return pf_num;
+		return dev->caps.sd_group_size == 1 ?
+		       pf_num * MLX5_SD_MAX_GROUP_SZ : pf_num;
 
-	mlx5_devcom_comp_assert_locked(sd->devcom);
-	if (!mlx5_devcom_comp_is_ready(sd->devcom))
-		return -ENODEV;
+	idx = mlx5_devcom_comp_get_index(sd->devcom);
+	if (idx < 0 || idx >= sd->group_size)
+		return -EINVAL;
 
-	mlx5_sd_for_each_dev(i, mlx5_sd_get_primary(dev), pos)
-		if (pos == dev)
-			break;
-
-	return pf_num * sd->group_size + i;
+	return pf_num * MLX5_SD_MAX_GROUP_SZ + idx;
 }
 
 struct mlx5_core_dev *
@@ -212,49 +206,21 @@ static bool mlx5_sd_caps_supported(struct mlx5_core_dev *dev, u8 group_size)
 	return true;
 }
 
-bool mlx5_sd_is_supported(struct mlx5_core_dev *dev)
+int mlx5_sd_query_caps(struct mlx5_core_dev *dev)
 {
 	u8 group_size = U8_MAX, sd_group;
 	bool sdm;
 	int err;
 
-	/* Feature is currently implemented for PFs only */
-	if (!mlx5_core_is_pf(dev))
-		return false;
-
-	err = mlx5_query_nic_vport_sd_group(dev, &sd_group, &group_size);
-	if (err || !sd_group || group_size < MLX5_SD_MIN_GROUP_SZ)
-		return false;
-
-	if (group_size == U8_MAX) {
-		if (!MLX5_CAP_MCAM_REG(dev, mpir))
-			return false;
-
-		err = mlx5_query_sd(dev, &sdm, &group_size);
-		if (err || !sdm)
-			return false;
-	}
-
-	return mlx5_sd_caps_supported(dev, group_size);
-}
-
-static int sd_init(struct mlx5_core_dev *dev)
-{
-	u8 group_size = U8_MAX, sd_group;
-	struct mlx5_sd *sd;
-	u32 group_id;
-	bool sdm;
-	int err;
-
-	/* Feature is currently implemented for PFs only */
-	if (!mlx5_core_is_pf(dev))
+	/* Feature is currently implemented for ETH PFs only */
+	if (!mlx5_core_is_pf(dev) ||
+	    MLX5_CAP_GEN(dev, port_type) != MLX5_CAP_PORT_TYPE_ETH)
 		return 0;
 
 	err = mlx5_query_nic_vport_sd_group(dev, &sd_group, &group_size);
 	if (err)
 		return err;
-
-	if (!sd_group || group_size < MLX5_SD_MIN_GROUP_SZ)
+	if (!sd_group)
 		return 0;
 
 	if (group_size == U8_MAX) {
@@ -264,10 +230,35 @@ static int sd_init(struct mlx5_core_dev *dev)
 		err = mlx5_query_sd(dev, &sdm, &group_size);
 		if (err)
 			return err;
-
 		if (!sdm)
 			return 0;
 	}
+
+	dev->caps.sd_group = sd_group;
+	dev->caps.sd_group_size = group_size;
+	return 0;
+}
+
+bool mlx5_sd_is_supported(struct mlx5_core_dev *dev)
+{
+	u8 group_size = dev->caps.sd_group_size;
+
+	if (!dev->caps.sd_group || group_size < MLX5_SD_MIN_GROUP_SZ)
+		return false;
+
+	return mlx5_sd_caps_supported(dev, group_size);
+}
+
+static int sd_init(struct mlx5_core_dev *dev)
+{
+	u8 group_size = dev->caps.sd_group_size;
+	u8 sd_group = dev->caps.sd_group;
+	struct mlx5_sd *sd;
+	u32 group_id;
+
+	if (!sd_group || group_size < MLX5_SD_MIN_GROUP_SZ)
+		return 0;
+
 	group_id = mlx5_sd_group_id(dev, sd_group);
 
 	if (!mlx5_sd_caps_supported(dev, group_size)) {
@@ -299,24 +290,12 @@ static void sd_cleanup(struct mlx5_core_dev *dev)
 static int sd_lag_state_show(struct seq_file *file, void *priv)
 {
 	struct mlx5_core_dev *dev = file->private;
-	struct mlx5_lag *ldev;
-	struct lag_fn *fn;
-	bool active = false;
-	int i;
+	bool active;
+	int err;
 
-	ldev = mlx5_lag_dev(dev);
-	if (!ldev)
-		return -EINVAL;
-
-	mutex_lock(&ldev->lock);
-	mlx5_ldev_for_each(i, 0, ldev) {
-		fn = mlx5_lag_fn(ldev, i);
-		if (fn->dev == dev) {
-			active = fn->sd_fdb_active;
-			break;
-		}
-	}
-	mutex_unlock(&ldev->lock);
+	err = mlx5_lag_sd_fdb_active_get(dev, &active);
+	if (err)
+		return err;
 
 	seq_printf(file, "%s\n", active ? "active" : "disabled");
 	return 0;
@@ -324,78 +303,27 @@ static int sd_lag_state_show(struct seq_file *file, void *priv)
 
 DEFINE_SHOW_ATTRIBUTE(sd_lag_state);
 
-/* SD LAG integration is optional. If LAG isn't available on this device
- * (e.g. lag caps are off), or registering secondaries fails, just warn
- * and continue - SD can operate without the LAG-side bookkeeping.
- */
-static void sd_lag_init(struct mlx5_core_dev *dev)
+bool mlx5_sd_group_is_up(struct mlx5_core_dev *primary)
 {
-	struct mlx5_core_dev *primary = mlx5_sd_get_primary(dev);
-	struct mlx5_sd *sd = mlx5_get_sd(primary);
-	struct mlx5_core_dev *pos, *to;
-	struct mlx5_lag *ldev;
-	struct lag_fn *fn;
-	int err;
+	struct mlx5_core_dev *pos;
 	int i;
 
-	ldev = mlx5_lag_dev(primary);
-	if (!ldev) {
-		sd_warn(primary, "%s: no ldev (LAG caps off?), skipping\n",
-			__func__);
-		return;
-	}
-
-	mutex_lock(&ldev->lock);
-	fn = mlx5_lag_fn_by_dev(ldev, primary);
-	if (!fn) {
-		sd_warn(primary, "%s: primary not registered in ldev, skipping\n",
-			__func__);
-		goto out;
-	}
-
-	fn->group_id = sd->group_id;
-
-	mlx5_sd_for_each_secondary(i, primary, pos) {
-		err = mlx5_ldev_add_mdev(ldev, pos, sd->group_id);
-		if (err) {
-			sd_warn(primary, "%s: failed to add secondary %s to ldev: %d\n",
-				__func__, dev_name(pos->device), err);
-			goto err;
-		}
-	}
-
-out:
-	mutex_unlock(&ldev->lock);
-	return;
-
-err:
-	to = pos;
-	mlx5_sd_for_each_secondary_to(i, primary, to, pos)
-		mlx5_ldev_remove_mdev(ldev, pos);
-	fn->group_id = 0;
-	mutex_unlock(&ldev->lock);
+	if (mlx5_get_sd(primary)->state != MLX5_SD_STATE_UP)
+		return false;
+	mlx5_sd_for_each_dev(i, primary, pos)
+		if (mlx5_get_sd(pos)->leaving)
+			return false;
+	return true;
 }
 
 static void sd_lag_cleanup(struct mlx5_core_dev *dev)
 {
-	struct mlx5_core_dev *primary = mlx5_sd_get_primary(dev);
-	struct mlx5_core_dev *pos;
-	struct mlx5_lag *ldev;
-	struct lag_fn *fn;
-	int i;
+	struct mlx5_sd *sd = mlx5_get_sd(dev);
 
-	ldev = mlx5_lag_dev(primary);
-	if (!ldev)
-		return;
-
-	mutex_lock(&ldev->lock);
-	mlx5_sd_for_each_secondary(i, primary, pos)
-		mlx5_ldev_remove_mdev(ldev, pos);
-
-	fn = mlx5_lag_fn_by_dev(ldev, primary);
-	if (fn)
-		fn->group_id = 0;
-	mutex_unlock(&ldev->lock);
+	mlx5_devcom_comp_lock(sd->devcom);
+	sd->leaving = true;
+	mlx5_devcom_comp_unlock(sd->devcom);
+	mlx5_lag_sd_leave(dev);
 }
 
 enum {
@@ -522,9 +450,9 @@ static int mlx5_sd_devcom_event(int event, void *my_data, void *event_data)
 
 static int sd_register(struct mlx5_core_dev *dev)
 {
+	struct mlx5_devcom_comp_dev *devcom, *pos;
 	struct mlx5_devcom_match_attr attr = {};
-	struct mlx5_devcom_comp_dev *devcom;
-	struct mlx5_core_dev *primary;
+	struct mlx5_core_dev *primary, *peer;
 	struct mlx5_sd *primary_sd;
 	struct mlx5_sd *sd;
 	int err;
@@ -546,6 +474,10 @@ static int sd_register(struct mlx5_core_dev *dev)
 	if (mlx5_devcom_comp_get_size(devcom) != sd->group_size ||
 	    mlx5_devcom_comp_is_ready(devcom))
 		goto out;
+
+	mlx5_devcom_for_each_peer_entry(devcom, peer, pos)
+		if (mlx5_get_sd(peer)->leaving)
+			goto out;
 
 	/* If silent mode query is supported, ask each device whether it is
 	 * silent and propagate the result to the whole group. In each group
@@ -820,8 +752,6 @@ int mlx5_sd_init(struct mlx5_core_dev *dev)
 			goto err_unset_secondaries;
 	}
 
-	sd_lag_init(primary);
-
 	primary_sd->dfs =
 		debugfs_create_dir("multi-pf",
 				   mlx5_debugfs_get_dev_root(primary));
@@ -847,6 +777,7 @@ int mlx5_sd_init(struct mlx5_core_dev *dev)
 	primary_sd->state = MLX5_SD_STATE_UP;
 out:
 	mlx5_devcom_comp_unlock(sd->devcom);
+	mlx5_lag_sd_join(dev, sd->group_id);
 	return 0;
 
 err_unset_secondaries:
@@ -881,6 +812,8 @@ void mlx5_sd_cleanup(struct mlx5_core_dev *dev)
 	if (!sd)
 		return;
 
+	sd_lag_cleanup(dev);
+
 	mlx5_devcom_comp_lock(sd->devcom);
 	if (!mlx5_devcom_comp_is_ready(sd->devcom))
 		goto out_unlock;
@@ -895,7 +828,6 @@ void mlx5_sd_cleanup(struct mlx5_core_dev *dev)
 
 	debugfs_remove_recursive(primary_sd->dfs);
 	primary_sd->dfs = NULL;
-	sd_lag_cleanup(primary);
 	mlx5_sd_for_each_secondary(i, primary, pos)
 		sd_cmd_unset_secondary(pos);
 	sd_cmd_unset_primary(primary);
@@ -919,132 +851,99 @@ out_unlock:
 	sd_cleanup(dev);
 }
 
-/* Lock order:
- *   primary:   actual_adev_lock -> SD devcom comp lock
- *   secondary: SD devcom comp lock -> (drop) -> actual_adev_lock
- * The two locks are never held together, so no ABBA.
- */
-struct auxiliary_device *mlx5_sd_get_adev(struct mlx5_core_dev *dev,
-					  struct auxiliary_device *adev,
-					  int idx)
+static bool mlx5_sd_eth_ready(struct mlx5_core_dev *dev)
 {
 	struct mlx5_sd *sd = mlx5_get_sd(dev);
-	struct mlx5_core_dev *primary;
-	struct mlx5_adev *primary_adev;
-
-	if (!sd)
-		return adev;
-
-	mlx5_devcom_comp_lock(sd->devcom);
-	if (!mlx5_devcom_comp_is_ready(sd->devcom)) {
-		mlx5_devcom_comp_unlock(sd->devcom);
-		return NULL;
-	}
-
-	primary = mlx5_sd_get_primary(dev);
-	if (!primary || dev == primary) {
-		mlx5_devcom_comp_unlock(sd->devcom);
-		return adev;
-	}
-
-	primary_adev = primary->priv.adev[idx];
-	get_device(&primary_adev->adev.dev);
-	mlx5_devcom_comp_unlock(sd->devcom);
-
-	device_lock(&primary_adev->adev.dev);
-	/* Primary may have completed remove between dropping devcom and
-	 * acquiring device_lock; recheck.
-	 */
-	if (!mlx5_devcom_comp_is_ready(sd->devcom)) {
-		device_unlock(&primary_adev->adev.dev);
-		put_device(&primary_adev->adev.dev);
-		return NULL;
-	}
-	return &primary_adev->adev;
-}
-
-#ifdef CONFIG_MLX5_ESWITCH
-/* All SD members must have completed esw_offloads_enable (i.e., reached
- * mlx5_esw_offloads_devcom_init) and become eswitch-peers of the primary.
- * Until then, mlx5_eswitch_is_peer() returns false for the not-yet-paired
- * member and shared_fdb_supported_filter would reject. When all PFs transition
- * in parallel, only the last one to finish satisfies this gate; the earlier
- * ones return 0 silently here.
- */
-static bool mlx5_sd_all_paired(struct mlx5_core_dev *primary)
-{
-	struct mlx5_eswitch *primary_esw = primary->priv.eswitch;
-	struct mlx5_core_dev *pos;
+	struct mlx5_core_dev *primary, *pos;
 	int i;
 
-	mlx5_sd_for_each_secondary(i, primary, pos) {
-		if (!mlx5_eswitch_is_peer(primary_esw, pos->priv.eswitch))
+	mlx5_devcom_comp_assert_locked(sd->devcom);
+	primary = mlx5_sd_get_primary(dev);
+	if (!primary)
+		return false;
+
+	mlx5_sd_for_each_dev(i, primary, pos) {
+		if (!mlx5_get_sd(pos)->eth_bound)
 			return false;
 	}
 	return true;
 }
 
-static void mlx5_sd_activate_shared_fdb(struct mlx5_core_dev *primary)
+void mlx5_sd_eth_bind(struct mlx5_core_dev *dev, struct auxiliary_device *adev)
 {
-	struct mlx5_sd *sd = mlx5_get_sd(primary);
-	struct mlx5_core_dev *pos;
-	struct mlx5_lag *ldev;
-	struct lag_fn *fn;
-	int err;
-	int i;
+	struct mlx5_sd *sd = mlx5_get_sd(dev);
 
-	ldev = mlx5_lag_dev(primary);
-	if (!ldev) {
-		sd_warn(primary, "Shared FDB MUST have ldev\n");
+	if (!sd)
 		return;
-	}
 
-	mutex_lock(&ldev->lock);
-
-	if (ldev->mode_changes_in_progress)
-		goto unlock;
-
-	if (!mlx5_sd_all_paired(primary))
-		goto unlock;
-
-	/* Check if SD FDB is already active for this group */
-	mlx5_lag_for_each(i, 0, ldev, sd->group_id) {
-		fn = mlx5_lag_fn(ldev, i);
-		if (fn->sd_fdb_active)
-			goto unlock;
-		break;
-	}
-
-	if (!mlx5_lag_shared_fdb_supported_filter(ldev, sd->group_id)) {
-		sd_warn(primary, "Shared FDB not supported\n");
-		goto unlock;
-	}
-
-	/* Initialize vport metadata for all group devices. This is deferred
-	 * from esw_offloads_enable() because mlx5_sd_pf_num_get() requires
-	 * the SD group to be ready.
-	 */
-	mlx5_sd_for_each_dev(i, primary, pos) {
-		struct mlx5_eswitch *esw = pos->priv.eswitch;
-
-		err = mlx5_esw_offloads_init_deferred_metadata(esw);
-		if (err) {
-			sd_warn(primary, "Failed to init metadata for %s: %d\n",
-				dev_name(pos->device), err);
-			goto unlock;
-		}
-	}
-
-	err = mlx5_lag_shared_fdb_create(ldev, NULL, 0, sd->group_id);
-	if (err)
-		sd_warn(primary, "Failed to create shared FDB: %d\n", err);
-	else
-		sd_info(primary, "Shared FDB created\n");
-
-unlock:
-	mutex_unlock(&ldev->lock);
+	mlx5_devcom_comp_lock(sd->devcom);
+	sd->eth_adev = adev;
+	sd->eth_bound = true;
+	mlx5_devcom_comp_unlock(sd->devcom);
 }
 
+void mlx5_sd_eth_unbind(struct mlx5_core_dev *dev)
+{
+	struct mlx5_sd *sd = mlx5_get_sd(dev);
+
+	if (!sd)
+		return;
+
+	mlx5_devcom_comp_lock(sd->devcom);
+	sd->eth_bound = false;
+	sd->eth_adev = NULL;
+	mlx5_devcom_comp_unlock(sd->devcom);
+}
+
+/* Lock order:
+ *   primary:   actual_adev_lock -> SD devcom comp lock
+ *   secondary: SD devcom comp lock -> (drop) -> actual_adev_lock ->
+ *              SD devcom comp lock
+ * SD devcom is never held while taking actual_adev_lock, so no ABBA.
+ */
+struct auxiliary_device *mlx5_sd_get_adev(struct mlx5_core_dev *dev,
+					  struct auxiliary_device *adev)
+{
+	struct mlx5_sd *sd = mlx5_get_sd(dev);
+	struct auxiliary_device *primary_adev;
+	struct mlx5_core_dev *primary;
+	bool ready;
+
+	if (!sd)
+		return adev;
+
+	mlx5_devcom_comp_lock(sd->devcom);
+	if (!mlx5_sd_eth_ready(dev)) {
+		mlx5_devcom_comp_unlock(sd->devcom);
+		return NULL;
+	}
+
+	primary = mlx5_sd_get_primary(dev);
+	if (dev == primary) {
+		mlx5_devcom_comp_unlock(sd->devcom);
+		return adev;
+	}
+
+	primary_adev = mlx5_get_sd(primary)->eth_adev;
+	get_device(&primary_adev->dev);
+	mlx5_devcom_comp_unlock(sd->devcom);
+
+	device_lock(&primary_adev->dev);
+	/* Primary may have completed remove between dropping devcom and
+	 * acquiring device_lock; recheck.
+	 */
+	mlx5_devcom_comp_lock(sd->devcom);
+	ready = mlx5_sd_eth_ready(dev);
+	mlx5_devcom_comp_unlock(sd->devcom);
+	if (!ready) {
+		device_unlock(&primary_adev->dev);
+		put_device(&primary_adev->dev);
+		return NULL;
+	}
+	return primary_adev;
+}
+
+#ifdef CONFIG_MLX5_ESWITCH
 void mlx5_sd_eswitch_mode_set(struct mlx5_core_dev *dev, u16 mlx5_mode)
 {
 	struct mlx5_core_dev *primary;
@@ -1076,7 +975,7 @@ void mlx5_sd_eswitch_mode_set(struct mlx5_core_dev *dev, u16 mlx5_mode)
 	 * Shared FDB is optional - failure here doesn't fail the transition.
 	 */
 	if (mlx5_mode == MLX5_ESWITCH_OFFLOADS)
-		mlx5_sd_activate_shared_fdb(primary);
+		mlx5_lag_sd_activate(primary);
 
 unlock:
 	mlx5_devcom_comp_unlock(sd->devcom);

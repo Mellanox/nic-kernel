@@ -613,7 +613,7 @@ struct mlx5_priv {
 	struct blocking_notifier_head esw_n_head;
 	struct mlx5_eswitch     *eswitch;
 	struct mlx5_core_sriov	sriov;
-	struct mlx5_lag		*lag;
+	struct mlx5_lag __rcu	*lag;
 	u32			flags;
 	struct mlx5_devcom_dev	*devc;
 	struct mlx5_devcom_comp_dev *hca_devcom_comp;
@@ -754,6 +754,8 @@ struct mlx5_core_dev {
 		u32 fpga[MLX5_ST_SZ_DW(fpga_cap)];
 		u32 qcam[MLX5_ST_SZ_DW(qcam_reg)];
 		u8  embedded_cpu;
+		u8  sd_group;
+		u8  sd_group_size;
 	} caps;
 	struct mlx5_timeouts	*timeouts;
 	u64			sys_image_guid;
