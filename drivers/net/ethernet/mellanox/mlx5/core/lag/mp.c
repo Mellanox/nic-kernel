@@ -102,6 +102,21 @@ static void mlx5_lag_set_port_affinity(struct mlx5_lag *ldev,
 	mlx5_modify_lag(ldev, &tracker);
 }
 
+/* P1 is the LAG master and P2 is its peer, regardless of their xarray slots,
+ * as in mlx5_lag_set_port_affinity().
+ */
+static int mlx5_lag_netdev_to_affinity(struct mlx5_lag *ldev,
+				       struct net_device *ndev)
+{
+	int idx = mlx5_lag_dev_get_netdev_idx(ldev, ndev);
+
+	if (idx < 0)
+		return idx;
+
+	return idx == mlx5_lag_get_dev_index_by_seq(ldev, MLX5_LAG_P1) ?
+	       MLX5_LAG_P1_AFFINITY : MLX5_LAG_P2_AFFINITY;
+}
+
 static void mlx5_lag_fib_event_flush(struct notifier_block *nb)
 {
 	struct lag_mp *mp = container_of(nb, struct lag_mp, fib_nb);
@@ -163,7 +178,7 @@ static void mlx5_lag_fib_route_event(struct mlx5_lag *ldev, unsigned long event,
 	struct net_device *nh_dev0, *nh_dev1;
 	struct fib_info *fi = fen_info->fi;
 	struct lag_mp *mp = &ldev->lag_mp;
-	int i, dev_idx = 0;
+	int port;
 
 	if (idx < 0)
 		return;
@@ -205,12 +220,10 @@ static void mlx5_lag_fib_route_event(struct mlx5_lag *ldev, unsigned long event,
 
 	if (!nh_dev1) {
 		if (__mlx5_lag_is_active(ldev)) {
-			mlx5_ldev_for_each(i, 0, ldev) {
-				dev_idx++;
-				if (mlx5_lag_pf(ldev, i)->netdev == nh_dev0)
-					break;
-			}
-			mlx5_lag_set_port_affinity(ldev, dev_idx);
+			port = mlx5_lag_netdev_to_affinity(ldev, nh_dev0);
+			if (port < 0)
+				return;
+			mlx5_lag_set_port_affinity(ldev, port);
 			mlx5_lag_fib_set(mp, fi, fen_info->dst, fen_info->dst_len);
 		}
 
@@ -235,7 +248,7 @@ static void mlx5_lag_fib_nexthop_event(struct mlx5_lag *ldev,
 				       struct fib_info *fi)
 {
 	struct lag_mp *mp = &ldev->lag_mp;
-	int i, dev_idx = 0;
+	int port;
 
 	/* Check the nh event is related to the route */
 	if (!mp->fib.mfi || mp->fib.mfi != fi)
@@ -243,16 +256,14 @@ static void mlx5_lag_fib_nexthop_event(struct mlx5_lag *ldev,
 
 	/* nh added/removed */
 	if (event == FIB_EVENT_NH_DEL) {
-		mlx5_ldev_for_each(i, 0, ldev) {
-			if (mlx5_lag_pf(ldev, i)->netdev == fib_nh->fib_nh_dev)
-				break;
-			dev_idx++;
-		}
+		port = mlx5_lag_netdev_to_affinity(ldev, fib_nh->fib_nh_dev);
+		if (port < 0)
+			return;
 
-		if (dev_idx >= 0) {
-			dev_idx = (dev_idx + 1) % 2 + 1; /* peer port */
-			mlx5_lag_set_port_affinity(ldev, dev_idx);
-		}
+		/* move to the peer port */
+		mlx5_lag_set_port_affinity(ldev, port == MLX5_LAG_P1_AFFINITY ?
+					   MLX5_LAG_P2_AFFINITY :
+					   MLX5_LAG_P1_AFFINITY);
 	} else if (event == FIB_EVENT_NH_ADD &&
 		   fib_info_num_path(fi) == 2) {
 		mlx5_lag_set_port_affinity(ldev, MLX5_LAG_NORMAL_AFFINITY);
