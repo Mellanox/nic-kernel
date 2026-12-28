@@ -267,6 +267,7 @@ static void mlx5_lag_print_mapping(struct mlx5_core_dev *dev,
 	int err;
 	int i;
 	int j;
+	int d;
 
 	buf = kcalloc(ldev->ports * 10 + 1, sizeof(*buf), GFP_KERNEL);
 	if (!buf)
@@ -289,11 +290,12 @@ static void mlx5_lag_print_mapping(struct mlx5_core_dev *dev,
 		buf[written - 2] = 0;
 		mlx5_core_info(dev, "lag map active ports: %s\n", buf);
 	} else {
-		mlx5_ldev_for_each(i, 0, ldev) {
+		mlx5_lag_for_each_by_index(i, d, ldev) {
 			for (j  = 0; j < ldev->buckets; j++) {
 				idx = i * ldev->buckets + j;
 				err = scnprintf(buf + written, 10,
-						" port %d:%d", i + 1, ldev->v2p_map[idx]);
+						" port %d:%d", d + 1,
+						ldev->v2p_map[idx]);
 				if (err != 9)
 					goto free_enabled;
 				written += err;
