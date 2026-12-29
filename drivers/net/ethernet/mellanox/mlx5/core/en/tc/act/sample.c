@@ -37,6 +37,23 @@ mlx5e_tc_act_sample_is_multi_table(struct mlx5_core_dev *mdev,
 	return false;
 }
 
+static int
+tc_act_post_parse_sample(struct mlx5e_tc_act_parse_state *parse_state,
+			 struct mlx5e_priv *priv,
+			 struct mlx5_flow_attr *attr)
+{
+	/* The rule to the sampler only does the header rewrite and the decap */
+	if (mlx5e_tc_act_sample_is_multi_table(priv->mdev, attr) &&
+	    attr->action & ~(MLX5_FLOW_CONTEXT_ACTION_MOD_HDR |
+			     MLX5_FLOW_CONTEXT_ACTION_DECAP)) {
+		NL_SET_ERR_MSG_MOD(parse_state->extack,
+				   "Unsupported action before sample");
+		return -EOPNOTSUPP;
+	}
+
+	return 0;
+}
+
 static bool
 tc_act_is_multi_table_act_sample(struct mlx5e_priv *priv,
 				 const struct flow_action_entry *act,
@@ -47,5 +64,6 @@ tc_act_is_multi_table_act_sample(struct mlx5e_priv *priv,
 
 struct mlx5e_tc_act mlx5e_tc_act_sample = {
 	.parse_action = tc_act_parse_sample,
+	.post_parse = tc_act_post_parse_sample,
 	.is_multi_table_act = tc_act_is_multi_table_act_sample,
 };
