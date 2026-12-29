@@ -77,6 +77,7 @@
 #include "en/trap.h"
 #include "lib/devcom.h"
 #include "lib/sd.h"
+#include "lib/tout.h"
 #include "en/pcie_cong_event.h"
 
 static bool mlx5e_hw_gro_supported(struct mlx5_core_dev *mdev)
@@ -1235,10 +1236,51 @@ static void mlx5e_flush_rq_cq(struct mlx5e_rq *rq)
 	mlx5_cqwq_update_db_record(cqwq);
 }
 
+static int mlx5e_wait_for_umrs_in_progress(struct mlx5e_rq *rq)
+{
+	unsigned long exp_time;
+
+	if (rq->wq_type != MLX5_WQ_TYPE_LINKED_LIST_STRIDING_RQ)
+		return 0;
+
+	exp_time = jiffies +
+		   msecs_to_jiffies(mlx5_tout_ms(rq->mdev, FLUSH_ON_ERROR));
+
+	/* The RQ is deactivated: the refill does not run, so umr_in_progress
+	 * is stable, while NAPI keeps polling the ICOSQ and counting the UMR
+	 * completions. Wait for them before the RQ descriptors are freed and
+	 * the UMR counters are reset: a UMR completion counted after the reset
+	 * would make the next refill post WQEs whose pages were released.
+	 * Once NAPI sees an error on the ICOSQ, its remaining WQEs complete
+	 * with errors, which are not counted, so stop waiting then.
+	 */
+	while (time_before(jiffies, exp_time)) {
+		if (READ_ONCE(rq->mpwqe.umr_completed) ==
+		    rq->mpwqe.umr_in_progress)
+			return 0;
+
+		if (test_bit(MLX5E_SQ_STATE_RECOVERING, &rq->icosq->state))
+			return 0;
+
+		msleep(20);
+	}
+
+	netdev_err(rq->netdev,
+		   "Wait for UMR WQEs of RQ 0x%x timeout (completed = %u, in progress = %u)\n",
+		   rq->rqn, READ_ONCE(rq->mpwqe.umr_completed),
+		   rq->mpwqe.umr_in_progress);
+
+	return -ETIMEDOUT;
+}
+
 int mlx5e_flush_rq(struct mlx5e_rq *rq, int curr_state)
 {
 	struct net_device *dev = rq->netdev;
 	int err;
+
+	err = mlx5e_wait_for_umrs_in_progress(rq);
+	if (err)
+		return err;
 
 	err = mlx5e_modify_rq_state(rq, curr_state, MLX5_RQC_STATE_RST);
 	if (err) {
