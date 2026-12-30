@@ -110,12 +110,12 @@ static int fill_multiport_info(struct mlx5_ib_dev *dev, u32 port_num,
 	return 0;
 }
 
-static void fill_q_counter_info(struct mlx5_ib_dev *dev, u32 port_num,
+static void fill_q_counter_info(struct mlx5_ib_ucontext *c, u32 port_num,
 				struct mlx5_ib_uapi_query_port *info)
 {
 	u16 set_id;
 
-	set_id = mlx5_ib_get_counters_id(dev, port_num - 1);
+	set_id = mlx5r_uctx_counters_id(c, port_num - 1);
 	if (!set_id)
 		return;
 
@@ -197,7 +197,7 @@ static int UVERBS_HANDLER(MLX5_IB_METHOD_QUERY_PORT)(
 			return ret;
 	}
 
-	fill_q_counter_info(dev, port_num, &info);
+	fill_q_counter_info(c, port_num, &info);
 
 	return uverbs_copy_to_struct_or_zero(attrs, MLX5_IB_ATTR_QUERY_PORT, &info,
 					     sizeof(info));
@@ -220,7 +220,8 @@ static int UVERBS_HANDLER(MLX5_IB_METHOD_GET_DATA_DIRECT_SYSFS_PATH)(
 		return PTR_ERR(c);
 	dev = to_dev(c->ibucontext.device);
 	mutex_lock(&dev->data_direct_lock);
-	data_direct_dev = mlx5_data_direct_get_dev(dev->mdev->data_direct);
+	data_direct_dev =
+		mlx5_data_direct_get_dev(uctx_to_mdev(c)->data_direct);
 	if (!data_direct_dev) {
 		ret = -ENODEV;
 		goto end;

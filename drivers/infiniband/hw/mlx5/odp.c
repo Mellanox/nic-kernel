@@ -112,7 +112,7 @@ static void populate_ksm(struct mlx5_ksm *pksm, size_t idx, size_t nentries,
 	u64 step = MLX5_CAP_ODP(mdev, mem_page_fault) ? mlx5_imr_mtt_size : 0;
 	__be32 key = MLX5_CAP_ODP(mdev, mem_page_fault) ?
 			     cpu_to_be32(imr->null_mmkey.key) :
-			     mr_to_dev(imr)->mkeys.null_mkey;
+			     imr->gvmi->mkeys.null_mkey;
 	u64 va = MLX5_CAP_ODP(mdev, mem_page_fault) ?
 			     idx * mlx5_imr_mtt_size : 0;
 
@@ -162,7 +162,7 @@ static int populate_mtt(__be64 *pas, size_t start, size_t nentries,
 	struct ib_umem_odp *odp = to_ib_umem_odp(mr->umem);
 	bool downgrade = flags & MLX5_IB_UPD_XLT_DOWNGRADE;
 	struct pci_p2pdma_map_state p2pdma_state = {};
-	struct ib_device *dev = odp->umem.ibdev;
+	struct device *dma_device = ib_umem_dma_device(&odp->umem);
 	size_t i;
 
 	if (flags & MLX5_IB_UPD_XLT_ZAP)
@@ -177,9 +177,9 @@ static int populate_mtt(__be64 *pas, size_t start, size_t nentries,
 			/* ODP initialization */
 			continue;
 
-		dma_addr = hmm_dma_map_pfn(dev->dma_device, &odp->map,
+		dma_addr = hmm_dma_map_pfn(dma_device, &odp->map,
 					   start + i, &p2pdma_state);
-		if (ib_dma_mapping_error(dev, dma_addr))
+		if (dma_mapping_error(dma_device, dma_addr))
 			return -EFAULT;
 
 		dma_addr |= MLX5_IB_MTT_READ;
@@ -255,7 +255,7 @@ static void destroy_unused_implicit_child_mr(struct mlx5_ib_mr *mr)
 	}
 
 	if (MLX5_CAP_ODP(mr_to_mdev(mr), mem_page_fault))
-		xa_erase(&mr_to_dev(mr)->odp_mkeys,
+		xa_erase(&mr->gvmi->odp_mkeys,
 			 mlx5_base_mkey(mr->mmkey.key));
 	xa_unlock(&imr->implicit_children);
 
@@ -363,70 +363,71 @@ const struct mmu_interval_notifier_ops mlx5_mn_ops = {
 
 static void internal_fill_odp_caps(struct mlx5_ib_dev *dev)
 {
+	struct mlx5_core_dev *mdev = mlx5r_primary_mdev(dev);
 	struct ib_odp_caps *caps = &dev->odp_caps;
 
 	memset(caps, 0, sizeof(*caps));
 
-	if (!MLX5_CAP_GEN(dev->mdev, pg) ||
-	    !mlx5r_umr_can_load_pas(dev->mdev, 0))
+	if (!MLX5_CAP_GEN(mdev, pg) ||
+	    !mlx5r_umr_can_load_pas(mdev, 0))
 		return;
 
 	caps->general_caps = IB_ODP_SUPPORT;
 
-	if (MLX5_CAP_GEN(dev->mdev, umr_extended_translation_offset))
+	if (MLX5_CAP_GEN(mdev, umr_extended_translation_offset))
 		dev->odp_max_size = U64_MAX;
 	else
 		dev->odp_max_size = BIT_ULL(MLX5_MAX_UMR_SHIFT + PAGE_SHIFT);
 
-	if (MLX5_CAP_ODP_SCHEME(dev->mdev, ud_odp_caps.send))
+	if (MLX5_CAP_ODP_SCHEME(mdev, ud_odp_caps.send))
 		caps->per_transport_caps.ud_odp_caps |= IB_ODP_SUPPORT_SEND;
 
-	if (MLX5_CAP_ODP_SCHEME(dev->mdev, ud_odp_caps.srq_receive))
+	if (MLX5_CAP_ODP_SCHEME(mdev, ud_odp_caps.srq_receive))
 		caps->per_transport_caps.ud_odp_caps |= IB_ODP_SUPPORT_SRQ_RECV;
 
-	if (MLX5_CAP_ODP_SCHEME(dev->mdev, rc_odp_caps.send))
+	if (MLX5_CAP_ODP_SCHEME(mdev, rc_odp_caps.send))
 		caps->per_transport_caps.rc_odp_caps |= IB_ODP_SUPPORT_SEND;
 
-	if (MLX5_CAP_ODP_SCHEME(dev->mdev, rc_odp_caps.receive))
+	if (MLX5_CAP_ODP_SCHEME(mdev, rc_odp_caps.receive))
 		caps->per_transport_caps.rc_odp_caps |= IB_ODP_SUPPORT_RECV;
 
-	if (MLX5_CAP_ODP_SCHEME(dev->mdev, rc_odp_caps.write))
+	if (MLX5_CAP_ODP_SCHEME(mdev, rc_odp_caps.write))
 		caps->per_transport_caps.rc_odp_caps |= IB_ODP_SUPPORT_WRITE;
 
-	if (MLX5_CAP_ODP_SCHEME(dev->mdev, rc_odp_caps.read))
+	if (MLX5_CAP_ODP_SCHEME(mdev, rc_odp_caps.read))
 		caps->per_transport_caps.rc_odp_caps |= IB_ODP_SUPPORT_READ;
 
-	if (MLX5_CAP_ODP_SCHEME(dev->mdev, rc_odp_caps.atomic))
+	if (MLX5_CAP_ODP_SCHEME(mdev, rc_odp_caps.atomic))
 		caps->per_transport_caps.rc_odp_caps |= IB_ODP_SUPPORT_ATOMIC;
 
-	if (MLX5_CAP_ODP_SCHEME(dev->mdev, rc_odp_caps.srq_receive))
+	if (MLX5_CAP_ODP_SCHEME(mdev, rc_odp_caps.srq_receive))
 		caps->per_transport_caps.rc_odp_caps |= IB_ODP_SUPPORT_SRQ_RECV;
 
-	if (MLX5_CAP_ODP_SCHEME(dev->mdev, xrc_odp_caps.send))
+	if (MLX5_CAP_ODP_SCHEME(mdev, xrc_odp_caps.send))
 		caps->per_transport_caps.xrc_odp_caps |= IB_ODP_SUPPORT_SEND;
 
-	if (MLX5_CAP_ODP_SCHEME(dev->mdev, xrc_odp_caps.receive))
+	if (MLX5_CAP_ODP_SCHEME(mdev, xrc_odp_caps.receive))
 		caps->per_transport_caps.xrc_odp_caps |= IB_ODP_SUPPORT_RECV;
 
-	if (MLX5_CAP_ODP_SCHEME(dev->mdev, xrc_odp_caps.write))
+	if (MLX5_CAP_ODP_SCHEME(mdev, xrc_odp_caps.write))
 		caps->per_transport_caps.xrc_odp_caps |= IB_ODP_SUPPORT_WRITE;
 
-	if (MLX5_CAP_ODP_SCHEME(dev->mdev, xrc_odp_caps.read))
+	if (MLX5_CAP_ODP_SCHEME(mdev, xrc_odp_caps.read))
 		caps->per_transport_caps.xrc_odp_caps |= IB_ODP_SUPPORT_READ;
 
-	if (MLX5_CAP_ODP_SCHEME(dev->mdev, xrc_odp_caps.atomic))
+	if (MLX5_CAP_ODP_SCHEME(mdev, xrc_odp_caps.atomic))
 		caps->per_transport_caps.xrc_odp_caps |= IB_ODP_SUPPORT_ATOMIC;
 
-	if (MLX5_CAP_ODP_SCHEME(dev->mdev, xrc_odp_caps.srq_receive))
+	if (MLX5_CAP_ODP_SCHEME(mdev, xrc_odp_caps.srq_receive))
 		caps->per_transport_caps.xrc_odp_caps |= IB_ODP_SUPPORT_SRQ_RECV;
 
-	if (MLX5_CAP_GEN(dev->mdev, fixed_buffer_size) &&
-	    MLX5_CAP_GEN(dev->mdev, null_mkey) &&
-	    MLX5_CAP_GEN(dev->mdev, umr_extended_translation_offset) &&
-	    !MLX5_CAP_GEN(dev->mdev, umr_indirect_mkey_disabled) &&
+	if (MLX5_CAP_GEN(mdev, fixed_buffer_size) &&
+	    MLX5_CAP_GEN(mdev, null_mkey) &&
+	    MLX5_CAP_GEN(mdev, umr_extended_translation_offset) &&
+	    !MLX5_CAP_GEN(mdev, umr_indirect_mkey_disabled) &&
 	    mlx5_imr_ksm_entries != 0 &&
 	    !(mlx5_imr_ksm_page_shift >
-	      get_max_log_entity_size_cap(dev->mdev, MLX5_MKC_ACCESS_MODE_KSM)))
+	      get_max_log_entity_size_cap(mdev, MLX5_MKC_ACCESS_MODE_KSM)))
 		caps->general_caps |= IB_ODP_SUPPORT_IMPLICIT;
 }
 
@@ -434,6 +435,7 @@ static void mlx5_ib_page_fault_resume(struct mlx5_ib_dev *dev,
 				      struct mlx5_pagefault *pfault,
 				      int error)
 {
+	struct mlx5r_gvmi *gvmi = pf_eq_to_gvmi(pfault->eq);
 	int wq_num = pfault->event_subtype == MLX5_PFAULT_SUBTYPE_WQE ?
 		     pfault->wqe.wq_num : pfault->token;
 	u32 in[MLX5_ST_SZ_DW(page_fault_resume_in)] = {};
@@ -461,7 +463,7 @@ static void mlx5_ib_page_fault_resume(struct mlx5_ib_dev *dev,
 		MLX5_SET(trans_page_fault_info, info, error, !!error);
 	}
 
-	err = mlx5_cmd_exec_in(dev->mdev, page_fault_resume, in);
+	err = mlx5_cmd_exec_in(gvmi->mdev, page_fault_resume, in);
 	if (err)
 		mlx5_ib_err(dev, "Failed to resolve the page fault on WQ 0x%x err %d\n",
 			    wq_num, err);
@@ -470,7 +472,6 @@ static void mlx5_ib_page_fault_resume(struct mlx5_ib_dev *dev,
 static struct mlx5_ib_mr *implicit_get_child_mr(struct mlx5_ib_mr *imr,
 						unsigned long idx)
 {
-	struct mlx5_ib_dev *dev = mr_to_dev(imr);
 	struct ib_umem_odp *odp;
 	struct mlx5_ib_mr *mr;
 	struct mlx5_ib_mr *ret;
@@ -482,7 +483,7 @@ static struct mlx5_ib_mr *implicit_get_child_mr(struct mlx5_ib_mr *imr,
 	if (IS_ERR(odp))
 		return ERR_CAST(odp);
 
-	mr = mlx5_mr_cache_alloc(dev, mr_to_mdev(imr), imr->access_flags,
+	mr = mlx5_mr_cache_alloc(imr->gvmi, imr->access_flags,
 				 MLX5_MKC_ACCESS_MODE_MTT,
 				 mlx5_imr_mtt_entries);
 	if (IS_ERR(mr)) {
@@ -531,7 +532,8 @@ static struct mlx5_ib_mr *implicit_get_child_mr(struct mlx5_ib_mr *imr,
 	}
 
 	if (MLX5_CAP_ODP(mr_to_mdev(imr), mem_page_fault)) {
-		ret = xa_store(&dev->odp_mkeys, mlx5_base_mkey(mr->mmkey.key),
+		ret = xa_store(&mr->gvmi->odp_mkeys,
+			       mlx5_base_mkey(mr->mmkey.key),
 			       &mr->mmkey, GFP_KERNEL);
 		if (xa_is_err(ret)) {
 			ret = ERR_PTR(xa_err(ret));
@@ -616,11 +618,12 @@ struct mlx5_ib_mr *mlx5_ib_alloc_implicit_mr(struct mlx5_ib_pd *pd,
 				    mlx5_imr_mtt_entries * PAGE_SIZE))
 		return ERR_PTR(-EOPNOTSUPP);
 
-	umem_odp = ib_umem_odp_alloc_implicit(&dev->ib_dev, access_flags);
+	umem_odp = ib_umem_odp_alloc_implicit(pd->gvmi->dma_device,
+					      access_flags);
 	if (IS_ERR(umem_odp))
 		return ERR_CAST(umem_odp);
 
-	imr = mlx5_mr_cache_alloc(dev, pd_to_mdev(pd), access_flags,
+	imr = mlx5_mr_cache_alloc(pd->gvmi, access_flags,
 				  MLX5_MKC_ACCESS_MODE_KSM,
 				  mlx5_imr_ksm_entries);
 	if (IS_ERR(imr)) {
@@ -643,7 +646,8 @@ struct mlx5_ib_mr *mlx5_ib_alloc_implicit_mr(struct mlx5_ib_pd *pd,
 		if (err)
 			goto out_mr;
 
-		err = mlx5r_store_odp_mkey(dev, &imr->null_mmkey);
+		err = mlx5r_store_odp_mkey(&imr->gvmi->odp_mkeys,
+					   &imr->null_mmkey);
 		if (err)
 			goto out_mr;
 	}
@@ -658,7 +662,7 @@ struct mlx5_ib_mr *mlx5_ib_alloc_implicit_mr(struct mlx5_ib_pd *pd,
 	if (err)
 		goto out_mr;
 
-	err = mlx5r_store_odp_mkey(dev, &imr->mmkey);
+	err = mlx5r_store_odp_mkey(&imr->gvmi->odp_mkeys, &imr->mmkey);
 	if (err)
 		goto out_mr;
 
@@ -685,7 +689,7 @@ void mlx5_ib_free_odp_mr(struct mlx5_ib_mr *mr)
 	}
 
 	if (mr->null_mmkey.key) {
-		xa_erase(&mr_to_dev(mr)->odp_mkeys,
+		xa_erase(&mr->gvmi->odp_mkeys,
 			 mlx5_base_mkey(mr->null_mmkey.key));
 
 		mlx5_core_destroy_mkey(mr_to_mdev(mr),
@@ -932,12 +936,14 @@ static bool mkey_is_eq(struct mlx5_ib_mkey *mmkey, u32 key)
 	return mmkey->key == key;
 }
 
-static struct mlx5_ib_mkey *find_odp_mkey(struct mlx5_ib_dev *dev, u32 key)
+static struct mlx5_ib_mkey *find_odp_mkey(struct mlx5_pagefault *pfault,
+					  u32 key)
 {
+	struct mlx5r_gvmi *gvmi = pf_eq_to_gvmi(pfault->eq);
 	struct mlx5_ib_mkey *mmkey;
 
-	xa_lock(&dev->odp_mkeys);
-	mmkey = xa_load(&dev->odp_mkeys, mlx5_base_mkey(key));
+	xa_lock(&gvmi->odp_mkeys);
+	mmkey = xa_load(&gvmi->odp_mkeys, mlx5_base_mkey(key));
 	if (!mmkey) {
 		mmkey = ERR_PTR(-ENOENT);
 		goto out;
@@ -948,7 +954,7 @@ static struct mlx5_ib_mkey *find_odp_mkey(struct mlx5_ib_dev *dev, u32 key)
 	}
 	refcount_inc(&mmkey->usecount);
 out:
-	xa_unlock(&dev->odp_mkeys);
+	xa_unlock(&gvmi->odp_mkeys);
 
 	return mmkey;
 }
@@ -963,12 +969,14 @@ out:
  * -EFAULT when there's an error mapping the requested pages. The caller will
  *  abort the page fault handling.
  */
-static int pagefault_single_data_segment(struct mlx5_ib_dev *dev,
+static int pagefault_single_data_segment(struct mlx5_pagefault *pfault,
 					 struct ib_pd *pd, u32 key,
 					 u64 io_virt, size_t bcnt,
 					 u32 *bytes_committed,
 					 u32 *bytes_mapped)
 {
+	struct mlx5r_gvmi *gvmi = pf_eq_to_gvmi(pfault->eq);
+	struct mlx5_ib_dev *dev = gvmi->dev;
 	int ret, i, outlen, cur_outlen = 0, depth = 0, pages_in_range;
 	struct pf_frame *head = NULL, *frame;
 	struct mlx5_ib_mkey *mmkey;
@@ -980,7 +988,7 @@ static int pagefault_single_data_segment(struct mlx5_ib_dev *dev,
 	io_virt += *bytes_committed;
 	bcnt -= *bytes_committed;
 next_mr:
-	mmkey = find_odp_mkey(dev, key);
+	mmkey = find_odp_mkey(pfault, key);
 	if (IS_ERR(mmkey)) {
 		ret = PTR_ERR(mmkey);
 		if (ret == -ENOENT) {
@@ -1023,7 +1031,7 @@ next_mr:
 
 	case MLX5_MKEY_MW:
 	case MLX5_MKEY_INDIRECT_DEVX:
-		if (depth >= MLX5_CAP_GEN(dev->mdev, max_indirection)) {
+		if (depth >= MLX5_CAP_GEN(gvmi->mdev, max_indirection)) {
 			mlx5_ib_dbg(dev, "indirection level exceeded\n");
 			ret = -EFAULT;
 			goto end;
@@ -1045,7 +1053,7 @@ next_mr:
 		pklm = (struct mlx5_klm *)MLX5_ADDR_OF(query_mkey_out, out,
 						       bsf0_klm0_pas_mtt0_1);
 
-		ret = mlx5_core_query_mkey(dev->mdev, mmkey->key, out, outlen);
+		ret = mlx5_core_query_mkey(gvmi->mdev, mmkey->key, out, outlen);
 		if (ret)
 			goto end;
 
@@ -1135,6 +1143,7 @@ static int pagefault_data_segments(struct mlx5_ib_dev *dev,
 				   void *wqe_end, u32 *bytes_mapped,
 				   u32 *total_wqe_bytes, bool receive_queue)
 {
+	struct mlx5r_gvmi *gvmi = pf_eq_to_gvmi(pfault->eq);
 	int ret = 0;
 	u64 io_virt;
 	__be32 key;
@@ -1166,7 +1175,7 @@ static int pagefault_data_segments(struct mlx5_ib_dev *dev,
 
 		/* receive WQE end of sg list. */
 		if (receive_queue && bcnt == 0 &&
-		    key == dev->mkeys.terminate_scatter_list_mkey &&
+		    key == gvmi->mkeys.terminate_scatter_list_mkey &&
 		    io_virt == 0)
 			break;
 
@@ -1186,7 +1195,8 @@ static int pagefault_data_segments(struct mlx5_ib_dev *dev,
 			continue;
 		}
 
-		ret = pagefault_single_data_segment(dev, NULL, be32_to_cpu(key),
+		ret = pagefault_single_data_segment(pfault, NULL,
+						    be32_to_cpu(key),
 						    io_virt, bcnt,
 						    &pfault->bytes_committed,
 						    bytes_mapped);
@@ -1301,22 +1311,22 @@ static int mlx5_ib_mr_responder_pfault_handler_rq(struct mlx5_ib_dev *dev,
 	return 0;
 }
 
-static inline struct mlx5_core_rsc_common *odp_get_rsc(struct mlx5_ib_dev *dev,
-						       u32 wq_num, int pf_type)
+static inline struct mlx5_core_rsc_common *
+odp_get_rsc(struct mlx5r_gvmi *gvmi, u32 wq_num, int pf_type)
 {
 	struct mlx5_core_rsc_common *common = NULL;
 	struct mlx5_core_srq *srq;
 
 	switch (pf_type) {
 	case MLX5_WQE_PF_TYPE_RMP:
-		srq = mlx5_cmd_get_srq(dev, wq_num);
+		srq = mlx5_cmd_get_srq(gvmi, wq_num);
 		if (srq)
 			common = &srq->common;
 		break;
 	case MLX5_WQE_PF_TYPE_REQ_SEND_OR_WRITE:
 	case MLX5_WQE_PF_TYPE_RESP:
 	case MLX5_WQE_PF_TYPE_REQ_READ_OR_ATOMIC:
-		common = mlx5_core_res_hold(dev, wq_num, MLX5_RES_QP);
+		common = mlx5_core_res_hold(gvmi, wq_num, MLX5_RES_QP);
 		break;
 	default:
 		break;
@@ -1353,7 +1363,8 @@ static void mlx5_ib_mr_wqe_pfault_handler(struct mlx5_ib_dev *dev,
 	size_t bytes_copied;
 	int ret = 0;
 
-	res = odp_get_rsc(dev, pfault->wqe.wq_num, pfault->type);
+	res = odp_get_rsc(pf_eq_to_gvmi(pfault->eq), pfault->wqe.wq_num,
+			  pfault->type);
 	if (!res) {
 		mlx5_ib_dbg(dev, "wqe page fault for missing resource %d\n", pfault->wqe.wq_num);
 		return;
@@ -1464,7 +1475,7 @@ static void mlx5_ib_mr_rdma_pfault_handler(struct mlx5_ib_dev *dev,
 		prefetch_len = min(MAX_PREFETCH_LEN, prefetch_len);
 	}
 
-	ret = pagefault_single_data_segment(dev, NULL, rkey, address, length,
+	ret = pagefault_single_data_segment(pfault, NULL, rkey, address, length,
 					    &pfault->bytes_committed, NULL);
 	if (ret == -EAGAIN) {
 		/* We're racing with an invalidation, don't prefetch */
@@ -1490,7 +1501,7 @@ static void mlx5_ib_mr_rdma_pfault_handler(struct mlx5_ib_dev *dev,
 	if (prefetch_activated) {
 		u32 bytes_committed = 0;
 
-		ret = pagefault_single_data_segment(dev, NULL, rkey, address,
+		ret = pagefault_single_data_segment(pfault, NULL, rkey, address,
 						    prefetch_len,
 						    &bytes_committed, NULL);
 		if (ret < 0 && ret != -EAGAIN) {
@@ -1513,7 +1524,7 @@ static void mlx5_ib_mr_memory_pfault_handler(struct mlx5_ib_dev *dev,
 	struct mlx5_ib_mr *mr, *child_mr;
 	int ret = 0;
 
-	mmkey = find_odp_mkey(dev, pfault->memory.mkey);
+	mmkey = find_odp_mkey(pfault, pfault->memory.mkey);
 	if (IS_ERR(mmkey))
 		goto err;
 
@@ -1768,8 +1779,11 @@ enum {
 	MLX5_IB_NUM_PF_DRAIN	= 64,
 };
 
-int mlx5r_odp_create_eq(struct mlx5_ib_dev *dev, struct mlx5_ib_pf_eq *eq)
+int mlx5r_odp_create_eq(struct ib_pd *pd)
 {
+	struct mlx5_ib_pf_eq *eq = &to_mpd(pd)->gvmi->odp_pf_eq;
+	struct mlx5_ib_dev *dev = to_dev(pd->device);
+	struct mlx5_core_dev *mdev = pd_to_mdev(pd);
 	struct mlx5_eq_param param = {};
 	int err = 0;
 
@@ -1803,12 +1817,12 @@ int mlx5r_odp_create_eq(struct mlx5_ib_dev *dev, struct mlx5_ib_pf_eq *eq)
 		.nent = MLX5_IB_NUM_PF_EQE,
 	};
 	param.mask[0] = 1ull << MLX5_EVENT_TYPE_PAGE_FAULT;
-	eq->core = mlx5_eq_create_generic(dev->mdev, &param);
+	eq->core = mlx5_eq_create_generic(mdev, &param);
 	if (IS_ERR(eq->core)) {
 		err = PTR_ERR(eq->core);
 		goto err_wq;
 	}
-	err = mlx5_eq_enable(dev->mdev, eq->core, &eq->irq_nb);
+	err = mlx5_eq_enable(mdev, eq->core, &eq->irq_nb);
 	if (err) {
 		mlx5_ib_err(dev, "failed to enable odp EQ %d\n", err);
 		goto err_eq;
@@ -1817,7 +1831,7 @@ int mlx5r_odp_create_eq(struct mlx5_ib_dev *dev, struct mlx5_ib_pf_eq *eq)
 	mutex_unlock(&dev->odp_eq_mutex);
 	return 0;
 err_eq:
-	mlx5_eq_destroy_generic(dev->mdev, eq->core);
+	mlx5_eq_destroy_generic(mdev, eq->core);
 err_wq:
 	eq->core = NULL;
 	destroy_workqueue(eq->wq);
@@ -1828,16 +1842,17 @@ unlock:
 	return err;
 }
 
-static int
-mlx5_ib_odp_destroy_eq(struct mlx5_ib_dev *dev, struct mlx5_ib_pf_eq *eq)
+static int mlx5_ib_odp_destroy_eq(struct mlx5_ib_pf_eq *eq)
 {
+	struct mlx5_core_dev *mdev =
+		container_of(eq, struct mlx5r_gvmi, odp_pf_eq)->mdev;
 	int err;
 
 	if (!eq->core)
 		return 0;
-	mlx5_eq_disable(dev->mdev, eq->core, &eq->irq_nb);
+	mlx5_eq_disable(mdev, eq->core, &eq->irq_nb);
 	cancel_work_sync(&eq->work);
-	err = mlx5_eq_destroy_generic(dev->mdev, eq->core);
+	err = mlx5_eq_destroy_generic(mdev, eq->core);
 	destroy_workqueue(eq->wq);
 	mempool_destroy(eq->pool);
 
@@ -1863,10 +1878,14 @@ int mlx5_ib_odp_init_one(struct mlx5_ib_dev *dev)
 
 void mlx5_ib_odp_cleanup_one(struct mlx5_ib_dev *dev)
 {
+	struct mlx5r_gvmi *gvmi;
+	int i;
+
 	if (!(dev->odp_caps.general_caps & IB_ODP_SUPPORT))
 		return;
 
-	mlx5_ib_odp_destroy_eq(dev, &dev->odp_pf_eq);
+	mlx5r_for_each_gvmi(dev, gvmi, i)
+		mlx5_ib_odp_destroy_eq(&gvmi->odp_pf_eq);
 }
 
 int mlx5_ib_odp_init(void)
@@ -1918,12 +1937,12 @@ static struct mlx5_ib_mr *
 get_prefetchable_mr(struct ib_pd *pd, enum ib_uverbs_advise_mr_advice advice,
 		    u32 lkey)
 {
-	struct mlx5_ib_dev *dev = to_dev(pd->device);
+	struct mlx5r_gvmi *gvmi = to_mpd(pd)->gvmi;
 	struct mlx5_ib_mr *mr = NULL;
 	struct mlx5_ib_mkey *mmkey;
 
-	xa_lock(&dev->odp_mkeys);
-	mmkey = xa_load(&dev->odp_mkeys, mlx5_base_mkey(lkey));
+	xa_lock(&gvmi->odp_mkeys);
+	mmkey = xa_load(&gvmi->odp_mkeys, mlx5_base_mkey(lkey));
 	if (!mmkey || mmkey->key != lkey) {
 		mr = ERR_PTR(-ENOENT);
 		goto end;
@@ -1949,7 +1968,7 @@ get_prefetchable_mr(struct ib_pd *pd, enum ib_uverbs_advise_mr_advice advice,
 
 	refcount_inc(&mmkey->usecount);
 end:
-	xa_unlock(&dev->odp_mkeys);
+	xa_unlock(&gvmi->odp_mkeys);
 	return mr;
 }
 

@@ -1361,9 +1361,9 @@ static void ib_umad_kill_port(struct ib_umad_port *port)
 	mutex_lock(&port->file_mutex);
 
 	/* Mark ib_dev NULL and block ioctl or other file ops to progress
-	 * further.
+	 * further. The ib_umad tracepoints read it locklessly.
 	 */
-	port->ib_dev = NULL;
+	WRITE_ONCE(port->ib_dev, NULL);
 
 	list_for_each_entry(file, &port->file_list, port_list) {
 		mutex_lock(&file->mutex);

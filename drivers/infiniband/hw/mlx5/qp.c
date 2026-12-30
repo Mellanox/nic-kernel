@@ -910,7 +910,10 @@ static int create_user_rq(struct mlx5_ib_dev *dev, struct ib_pd *pd,
 	if (!ucmd->buf_addr)
 		return -EINVAL;
 
-	rwq->umem = ib_umem_get_va(&dev->ib_dev, ucmd->buf_addr, rwq->buf_size, 0);
+	rwq->umem = ib_umem_get_va_with_dma_device(&dev->ib_dev,
+						   to_mpd(pd)->gvmi->dma_device,
+						   ucmd->buf_addr,
+						   rwq->buf_size, 0);
 	if (IS_ERR(rwq->umem)) {
 		mlx5_ib_dbg(dev, "umem_get failed\n");
 		err = PTR_ERR(rwq->umem);
@@ -1036,10 +1039,10 @@ static int _create_user_qp(struct mlx5_ib_dev *dev, struct ib_pd *pd,
 	ubuffer->umem = NULL;
 	if (ubuffer->buf_size) {
 		ubuffer->buf_addr = ucmd->buf_addr;
-		ubuffer->umem = ib_umem_get_attr_or_va(&dev->ib_dev, attrs,
-						       mlx5_qp_buf_attr(qp),
-						       ubuffer->buf_addr,
-						       ubuffer->buf_size, 0);
+		ubuffer->umem = ib_umem_get_attr_or_va_with_dma_device(
+			&dev->ib_dev, to_mpd(pd)->gvmi->dma_device, attrs,
+			mlx5_qp_buf_attr(qp), ubuffer->buf_addr,
+			ubuffer->buf_size, 0);
 		if (IS_ERR(ubuffer->umem)) {
 			err = PTR_ERR(ubuffer->umem);
 			ubuffer->umem = NULL;
@@ -1143,16 +1146,17 @@ static int _create_kernel_qp(struct mlx5_ib_dev *dev,
 			     struct mlx5_ib_qp *qp, u32 **in, int *inlen,
 			     struct mlx5_ib_qp_base *base)
 {
+	struct mlx5r_gvmi *gvmi = ibqp_to_gvmi(&qp->ibqp);
 	struct mlx5_core_dev *mdev = qp_to_mdev(qp);
 	int uar_index;
 	void *qpc;
 	int err;
 
 	if (init_attr->qp_type == MLX5_IB_QPT_REG_UMR &&
-	    !MLX5_CAP_GEN(dev->mdev, qp_latency_sensitive_disable))
-		qp->bf.bfreg = &dev->fp_bfreg;
+	    !MLX5_CAP_GEN(mdev, qp_latency_sensitive_disable))
+		qp->bf.bfreg = &gvmi->fp_bfreg;
 	else
-		qp->bf.bfreg = &dev->bfreg;
+		qp->bf.bfreg = &gvmi->bfreg;
 
 	/* We need to divide by two since each register is comprised of
 	 * two buffers of identical size, namely odd and even
@@ -1397,10 +1401,10 @@ static int create_raw_packet_qp_sq(struct mlx5_ib_dev *dev,
 	if (ts_format < 0)
 		return ts_format;
 
-	sq->ubuffer.umem = ib_umem_get_attr_or_va(&dev->ib_dev, attrs,
-						  UVERBS_ATTR_CREATE_QP_SQ_BUF_UMEM,
-						  ubuffer->buf_addr,
-						  ubuffer->buf_size, 0);
+	sq->ubuffer.umem = ib_umem_get_attr_or_va_with_dma_device(&dev->ib_dev,
+			to_mpd(pd)->gvmi->dma_device, attrs,
+			UVERBS_ATTR_CREATE_QP_SQ_BUF_UMEM,
+			ubuffer->buf_addr, ubuffer->buf_size, 0);
 	if (IS_ERR(sq->ubuffer.umem))
 		return PTR_ERR(sq->ubuffer.umem);
 	page_size = mlx5_umem_find_best_quantized_pgoff(
@@ -2051,7 +2055,7 @@ static int create_xrc_tgt_qp(struct mlx5_ib_dev *dev, struct mlx5_ib_qp *qp,
 {
 	struct ib_qp_init_attr *attr = params->attr;
 	u32 uidx = params->uidx;
-	struct mlx5_ib_resources *devr = &dev->devr;
+	struct mlx5_ib_resources *devr = &ibqp_to_gvmi(&qp->ibqp)->devr;
 	u32 out[MLX5_ST_SZ_DW(create_qp_out)] = {};
 	int inlen = MLX5_ST_SZ_BYTES(create_qp_in);
 	struct mlx5_core_dev *mdev = qp_to_mdev(qp);
@@ -2131,7 +2135,7 @@ static int create_dci(struct mlx5_ib_dev *dev, struct ib_pd *pd,
 	u32 out[MLX5_ST_SZ_DW(create_qp_out)] = {};
 	struct ib_udata *udata = params->udata;
 	u32 uidx = params->uidx;
-	struct mlx5_ib_resources *devr = &dev->devr;
+	struct mlx5_ib_resources *devr = &to_mpd(pd)->gvmi->devr;
 	int inlen = MLX5_ST_SZ_BYTES(create_qp_in);
 	struct mlx5_core_dev *mdev = pd_to_mdev(pd);
 	struct mlx5_ib_cq *send_cq;
@@ -2292,7 +2296,7 @@ static int create_user_qp(struct mlx5_ib_dev *dev, struct ib_pd *pd,
 	u32 out[MLX5_ST_SZ_DW(create_qp_out)] = {};
 	struct ib_udata *udata = params->udata;
 	u32 uidx = params->uidx;
-	struct mlx5_ib_resources *devr = &dev->devr;
+	struct mlx5_ib_resources *devr = &to_mpd(pd)->gvmi->devr;
 	int inlen = MLX5_ST_SZ_BYTES(create_qp_in);
 	struct mlx5_core_dev *mdev = pd_to_mdev(pd);
 	struct mlx5_ib_cq *send_cq;
@@ -2493,7 +2497,7 @@ static int create_kernel_qp(struct mlx5_ib_dev *dev, struct ib_pd *pd,
 {
 	struct ib_qp_init_attr *attr = params->attr;
 	u32 uidx = params->uidx;
-	struct mlx5_ib_resources *devr = &dev->devr;
+	struct mlx5_ib_resources *devr = &to_mpd(pd)->gvmi->devr;
 	u32 out[MLX5_ST_SZ_DW(create_qp_out)] = {};
 	int inlen = MLX5_ST_SZ_BYTES(create_qp_in);
 	struct mlx5_core_dev *mdev = pd_to_mdev(pd);
@@ -2538,7 +2542,7 @@ static int create_kernel_qp(struct mlx5_ib_dev *dev, struct ib_pd *pd,
 	MLX5_SET(qpc, qpc, pm_state, MLX5_QP_PM_MIGRATED);
 
 	if (attr->qp_type == MLX5_IB_QPT_REG_UMR) {
-		if (!MLX5_CAP_GEN(dev->mdev, qp_latency_sensitive_disable))
+		if (!MLX5_CAP_GEN(mdev, qp_latency_sensitive_disable))
 			MLX5_SET(qpc, qpc, latency_sensitive, 1);
 	} else {
 		MLX5_SET(qpc, qpc, pd, to_mpd(pd ? pd : devr->p0)->pdn);
@@ -2989,6 +2993,8 @@ static int process_vendor_flags(struct mlx5_ib_dev *dev, struct mlx5_ib_qp *qp,
 	case MLX5_QP_FLAG_TYPE_DCT:
 		if (qp->type != IB_QPT_DRIVER)
 			return -EINVAL;
+		if (mlx5r_sd_active(dev))
+			return -EOPNOTSUPP;
 		qp->type = MLX5_IB_QPT_DCT;
 		break;
 	case 0:
@@ -3342,7 +3348,7 @@ int mlx5_ib_create_qp(struct ib_qp *ibqp, struct ib_qp_init_attr *attr,
 	enum ib_qp_type type;
 	int err;
 
-	err = mlx5_ib_dev_res_srq_init(dev);
+	err = mlx5_ib_dev_res_srq_init(ibqp_to_gvmi(ibqp));
 	if (err)
 		return err;
 
@@ -4261,7 +4267,6 @@ static int __mlx5_ib_qp_set_counter(struct ib_qp *qp,
 				    struct rdma_counter *counter)
 {
 	struct mlx5_core_dev *mdev = qp_to_mdev(qp);
-	struct mlx5_ib_dev *dev = to_dev(qp->device);
 	u32 in[MLX5_ST_SZ_DW(rts2rts_qp_in)] = {};
 	struct mlx5_ib_qp *mqp = to_mqp(qp);
 	struct mlx5_ib_qp_base *base;
@@ -4269,9 +4274,10 @@ static int __mlx5_ib_qp_set_counter(struct ib_qp *qp,
 	u32 *qpc;
 
 	if (counter)
-		set_id = counter->id;
+		set_id = mlx5r_counter_set_id(counter, qp);
 	else
-		set_id = mlx5_ib_get_counters_id(dev, mqp->port - 1);
+		set_id = mlx5_ib_get_counters_id(ibqp_to_pd(qp),
+						 mqp->port - 1);
 
 	if (mqp->type == IB_QPT_RAW_PACKET)
 		return __mlx5_ib_qp_set_raw_qp_counter(mqp, set_id);
@@ -4340,7 +4346,6 @@ static int __mlx5_ib_modify_qp(struct ib_qp *ibqp,
 	struct mlx5_ib_qp_base *base = &qp->trans_qp.base;
 	struct mlx5_ib_cq *send_cq, *recv_cq;
 	struct mlx5_rate_limit_ctx rl_ctx = {};
-	struct mlx5_ib_pd *pd;
 	enum mlx5_qp_state mlx5_cur, mlx5_new;
 	void *qpc, *pri_path, *alt_path;
 	enum mlx5_qp_optpar optpar = 0;
@@ -4358,7 +4363,6 @@ static int __mlx5_ib_modify_qp(struct ib_qp *ibqp,
 	if (!qpc)
 		return -ENOMEM;
 
-	pd = to_mpd(qp->ibqp.pd);
 	MLX5_SET(qpc, qpc, st, mlx5_st);
 
 	if (!(attr_mask & IB_QP_PATH_MIG_STATE)) {
@@ -4453,7 +4457,7 @@ static int __mlx5_ib_modify_qp(struct ib_qp *ibqp,
 	get_cqs(qp->type, qp->ibqp.send_cq, qp->ibqp.recv_cq,
 		&send_cq, &recv_cq);
 
-	MLX5_SET(qpc, qpc, pd, pd ? pd->pdn : to_mpd(dev->devr.p0)->pdn);
+	MLX5_SET(qpc, qpc, pd, to_mpd(ibqp_to_pd(ibqp))->pdn);
 	if (send_cq)
 		MLX5_SET(qpc, qpc, cqn_snd, send_cq->mcq.cqn);
 	if (recv_cq)
@@ -4504,9 +4508,11 @@ static int __mlx5_ib_modify_qp(struct ib_qp *ibqp,
 			port_num = 0;
 
 		if (ibqp->counter)
-			set_id = ibqp->counter->id;
+			set_id = mlx5r_counter_set_id(ibqp->counter,
+						      ibqp);
 		else
-			set_id = mlx5_ib_get_counters_id(dev, port_num);
+			set_id = mlx5_ib_get_counters_id(ibqp_to_pd(ibqp),
+							 port_num);
 		MLX5_SET(qpc, qpc, counter_set_id, set_id);
 	}
 
@@ -4760,7 +4766,7 @@ static int mlx5_ib_modify_dct(struct ib_qp *ibqp, struct ib_qp_attr *attr,
 		else
 			MLX5_SET(dctc, dctc, port, attr->port_num);
 
-		set_id = mlx5_ib_get_counters_id(dev, attr->port_num - 1);
+		set_id = mlx5_ib_get_counters_id(ibqp->pd, attr->port_num - 1);
 		MLX5_SET(dctc, dctc, counter_set_id, set_id);
 
 		qp->port = attr->port_num;
@@ -4874,7 +4880,7 @@ int mlx5_ib_modify_qp(struct ib_qp *ibqp, struct ib_qp_attr *attr,
 	struct mlx5_ib_modify_qp ucmd = {};
 	enum ib_qp_type qp_type;
 	enum ib_qp_state cur_state, new_state;
-	int err = -EINVAL;
+	int err;
 
 	if (!mlx5_ib_modify_qp_allowed(dev, qp))
 		return -EOPNOTSUPP;
@@ -4919,6 +4925,7 @@ int mlx5_ib_modify_qp(struct ib_qp *ibqp, struct ib_qp_attr *attr,
 		if (attr_mask & ~(IB_QP_STATE | IB_QP_CUR_STATE)) {
 			mlx5_ib_dbg(dev, "invalid attr_mask 0x%x when underlay QP is used\n",
 				    attr_mask);
+			err = -EINVAL;
 			goto out;
 		}
 	} else if (attr_mask == IB_QP_RATE_LIMIT && cur_state != IB_QPS_RTS) {
@@ -4934,11 +4941,13 @@ int mlx5_ib_modify_qp(struct ib_qp *ibqp, struct ib_qp_attr *attr,
 				       attr_mask)) {
 		mlx5_ib_dbg(dev, "invalid QP state transition from %d to %d, qp_type %d, attr_mask 0x%x\n",
 			    cur_state, new_state, qp->type, attr_mask);
+		err = -EINVAL;
 		goto out;
 	} else if (qp_type == MLX5_IB_QPT_DCI &&
 		   !modify_dci_qp_is_ok(cur_state, new_state, attr_mask)) {
 		mlx5_ib_dbg(dev, "invalid QP state transition from %d to %d, qp_type %d, attr_mask 0x%x\n",
 			    cur_state, new_state, qp_type, attr_mask);
+		err = -EINVAL;
 		goto out;
 	}
 
@@ -4947,17 +4956,21 @@ int mlx5_ib_modify_qp(struct ib_qp *ibqp, struct ib_qp_attr *attr,
 	     attr->port_num > dev->num_ports)) {
 		mlx5_ib_dbg(dev, "invalid port number %d. number of ports is %d\n",
 			    attr->port_num, dev->num_ports);
+		err = -EINVAL;
 		goto out;
 	}
 
 	if ((attr_mask & IB_QP_PKEY_INDEX) &&
 	    attr->pkey_index >= dev->pkey_table_len) {
 		mlx5_ib_dbg(dev, "invalid pkey index %d\n", attr->pkey_index);
+		err = -EINVAL;
 		goto out;
 	}
 
-	if (!validate_rd_atomic(ibqp, attr, attr_mask, qp_type))
+	if (!validate_rd_atomic(ibqp, attr, attr_mask, qp_type)) {
+		err = -EINVAL;
 		goto out;
+	}
 
 	if (cur_state == new_state && cur_state == IB_QPS_RESET) {
 		err = 0;
@@ -5355,10 +5368,10 @@ int mlx5_ib_alloc_xrcd(struct ib_xrcd *ibxrcd, struct ib_udata *udata)
 	struct mlx5_ib_dev *dev = to_dev(ibxrcd->device);
 	struct mlx5_ib_xrcd *xrcd = to_mxrcd(ibxrcd);
 
-	if (!MLX5_CAP_GEN(dev->mdev, xrc))
+	if (!MLX5_CAP_GEN(mlx5r_primary_mdev(dev), xrc))
 		return -EOPNOTSUPP;
 
-	return mlx5_cmd_xrcd_alloc(dev->mdev, &xrcd->xrcdn, 0);
+	return mlx5_cmd_xrcd_alloc(mlx5r_primary_mdev(dev), &xrcd->xrcdn, 0);
 }
 
 int mlx5_ib_dealloc_xrcd(struct ib_xrcd *xrcd, struct ib_udata *udata)
@@ -5366,7 +5379,7 @@ int mlx5_ib_dealloc_xrcd(struct ib_xrcd *xrcd, struct ib_udata *udata)
 	struct mlx5_ib_dev *dev = to_dev(xrcd->device);
 	u32 xrcdn = to_mxrcd(xrcd)->xrcdn;
 
-	return mlx5_cmd_xrcd_dealloc(dev->mdev, xrcdn, 0);
+	return mlx5_cmd_xrcd_dealloc(mlx5r_primary_mdev(dev), xrcdn, 0);
 }
 
 static void mlx5_ib_wq_event(struct mlx5_core_qp *core_qp, int type)
@@ -5396,15 +5409,20 @@ out:
 
 static int set_delay_drop(struct mlx5_ib_dev *dev)
 {
-	int err = 0;
+	struct mlx5r_gvmi *gvmi;
+	int err = 0, i;
+	u32 timeout;
 
 	mutex_lock(&dev->delay_drop.lock);
 	if (dev->delay_drop.activate)
 		goto out;
 
-	err = mlx5_core_set_delay_drop(dev->mdev, dev->delay_drop.timeout);
-	if (err)
-		goto out;
+	timeout = dev->delay_drop.timeout;
+	mlx5r_for_each_gvmi(dev, gvmi, i) {
+		err = mlx5_core_set_delay_drop(gvmi->mdev, timeout);
+		if (err)
+			goto out;
+	}
 
 	dev->delay_drop.activate = true;
 out:
@@ -5856,7 +5874,7 @@ int mlx5_ib_modify_wq(struct ib_wq *wq, struct ib_wq_attr *wq_attr,
 	if (curr_wq_state == IB_WQS_RESET && wq_state == IB_WQS_RDY) {
 		u16 set_id;
 
-		set_id = mlx5_ib_get_counters_id(dev, 0);
+		set_id = mlx5_ib_get_counters_id(wq->pd, 0);
 		if (MLX5_CAP_GEN(mdev, modify_rq_counter_set_id)) {
 			MLX5_SET64(modify_rq_in, in, modify_bitmask,
 				   MLX5_MODIFY_RQ_IN_MODIFY_BITMASK_RQ_COUNTER_SET_ID);

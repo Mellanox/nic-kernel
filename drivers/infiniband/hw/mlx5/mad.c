@@ -106,6 +106,56 @@ static void pma_cnt_ext_assign(struct ib_pma_portcounters_ext *pma_cnt_ext,
 			      out, received_ib_multicast.packets);
 }
 
+static void vport_cnt_add(void *sum, void *out)
+{
+#define MLX5_ADD_CNT(cntr)						\
+	MLX5_SET64(query_vport_counter_out, sum, cntr,			\
+		   MLX5_GET64(query_vport_counter_out, sum, cntr) +	\
+		   MLX5_GET64(query_vport_counter_out, out, cntr))
+
+	MLX5_ADD_CNT(transmitted_ib_unicast.packets);
+	MLX5_ADD_CNT(transmitted_ib_unicast.octets);
+	MLX5_ADD_CNT(transmitted_ib_multicast.packets);
+	MLX5_ADD_CNT(transmitted_ib_multicast.octets);
+	MLX5_ADD_CNT(received_ib_unicast.packets);
+	MLX5_ADD_CNT(received_ib_unicast.octets);
+	MLX5_ADD_CNT(received_ib_multicast.packets);
+	MLX5_ADD_CNT(received_ib_multicast.octets);
+}
+
+static int query_vport_cnt_sum(struct mlx5_ib_dev *dev,
+			       struct mlx5_core_dev *mdev, u32 port_num,
+			       void *out)
+{
+	struct mlx5r_gvmi *gvmi;
+	void *gvmi_out;
+	int err, i;
+
+	err = mlx5_core_query_vport_counter(mdev, 0, 0, port_num, out);
+	if (err)
+		return err;
+	if (!mlx5r_sd_active(dev))
+		return 0;
+
+	gvmi_out = kvzalloc(MLX5_ST_SZ_BYTES(query_vport_counter_out),
+			    GFP_KERNEL);
+	if (!gvmi_out)
+		return -ENOMEM;
+
+	mlx5r_for_each_gvmi(dev, gvmi, i) {
+		if (gvmi->mdev == mdev)
+			continue;
+		err = mlx5_core_query_vport_counter(gvmi->mdev, 0, 0, port_num,
+						    gvmi_out);
+		if (err)
+			break;
+		vport_cnt_add(out, gvmi_out);
+	}
+
+	kvfree(gvmi_out);
+	return err;
+}
+
 static void pma_cnt_assign(struct ib_pma_portcounters *pma_cnt,
 			   void *out)
 {
@@ -222,14 +272,14 @@ static int process_pma_cmd(struct mlx5_ib_dev *dev, u32 port_num,
 		 * PF device.
 		 */
 		native_port = false;
-		mdev = dev->mdev;
+		mdev = mlx5r_primary_mdev(dev);
 		mdev_port_num = 1;
 	}
-	if (MLX5_CAP_GEN(dev->mdev, num_ports) == 1 &&
+	if (MLX5_CAP_GEN(mlx5r_primary_mdev(dev), num_ports) == 1 &&
 	    !mlx5_core_mp_enabled(mdev) &&
 	    dev->ib_dev.type != RDMA_DEVICE_TYPE_SMI) {
 		/* set local port to one for Function-Per-Port HCA. */
-		mdev = dev->mdev;
+		mdev = mlx5r_primary_mdev(dev);
 		mdev_port_num = 1;
 	}
 
@@ -261,9 +311,8 @@ static int process_pma_cmd(struct mlx5_ib_dev *dev, u32 port_num,
 			if (!err)
 				pma_cnt_ext_assign_ppcnt(pma_cnt_ext, out_cnt);
 		} else {
-			err = mlx5_core_query_vport_counter(mdev, 0, 0,
-							    mdev_port_num,
-							    out_cnt);
+			err = query_vport_cnt_sum(dev, mdev, mdev_port_num,
+						  out_cnt);
 			if (!err)
 				pma_cnt_ext_assign(pma_cnt_ext, out_cnt);
 		}
@@ -328,7 +377,7 @@ int mlx5_ib_process_mad(struct ib_device *ibdev, int mad_flags, u32 port_num,
 			return IB_MAD_RESULT_SUCCESS;
 	} break;
 	case IB_MGMT_CLASS_PERF_MGMT:
-		if (MLX5_CAP_GEN(dev->mdev, vport_counters) &&
+		if (MLX5_CAP_GEN(mlx5r_primary_mdev(dev), vport_counters) &&
 		    method == IB_MGMT_METHOD_GET)
 			return process_pma_cmd(dev, port_num, in, out);
 		fallthrough;
@@ -598,7 +647,7 @@ int mlx5_query_mad_ifc_port(struct ib_device *ibdev, u32 port,
 			    struct ib_port_attr *props)
 {
 	struct mlx5_ib_dev *dev = to_dev(ibdev);
-	struct mlx5_core_dev *mdev = dev->mdev;
+	struct mlx5_core_dev *mdev = mlx5r_primary_mdev(dev);
 	struct ib_smp *in_mad;
 	struct ib_smp *out_mad;
 	int ext_active_speed;

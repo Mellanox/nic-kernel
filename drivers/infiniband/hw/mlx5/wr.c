@@ -1211,7 +1211,7 @@ int mlx5_ib_post_recv(struct ib_qp *ibqp, const struct ib_recv_wr *wr,
 	struct mlx5_ib_qp *qp = to_mqp(ibqp);
 	struct mlx5_wqe_data_seg *scat;
 	struct mlx5_rwqe_sig *sig;
-	struct mlx5_ib_dev *dev = to_dev(ibqp->device);
+	struct mlx5r_gvmi *gvmi = ibqp_to_gvmi(ibqp);
 	struct mlx5_core_dev *mdev = qp_to_mdev(ibqp);
 	unsigned long flags;
 	int err = 0;
@@ -1254,7 +1254,7 @@ int mlx5_ib_post_recv(struct ib_qp *ibqp, const struct ib_recv_wr *wr,
 
 		if (i < qp->rq.max_gs) {
 			scat[i].byte_count = 0;
-			scat[i].lkey = dev->mkeys.terminate_scatter_list_mkey;
+			scat[i].lkey = gvmi->mkeys.terminate_scatter_list_mkey;
 			scat[i].addr       = 0;
 		}
 

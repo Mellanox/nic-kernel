@@ -197,7 +197,8 @@ static void handle_responder(struct ib_wc *wc, struct mlx5_cqe64 *cqe,
 		struct mlx5_core_srq *msrq = NULL;
 
 		if (qp->ibqp.xrcd) {
-			msrq = mlx5_cmd_get_srq(dev, be32_to_cpu(cqe->srqn));
+			msrq = mlx5_cmd_get_srq(ibqp_to_gvmi(&qp->ibqp),
+						be32_to_cpu(cqe->srqn));
 			if (msrq)
 				srq = to_mibsrq(msrq);
 		} else {
@@ -501,7 +502,7 @@ repoll:
 		 * because CQs will be locked while QPs are removed
 		 * from the table.
 		 */
-		mqp = radix_tree_lookup(&dev->qp_table.tree, qpn);
+		mqp = radix_tree_lookup(&cq->gvmi->qp_table.tree, qpn);
 		*cur_qp = to_mibqp(mqp);
 	}
 
@@ -537,7 +538,7 @@ repoll:
 			    err_cqe->syndrome, err_cqe->vendor_err_synd);
 		if (wc->status != IB_WC_WR_FLUSH_ERR &&
 		    (*cur_qp)->type == MLX5_IB_QPT_REG_UMR)
-			dev->umrc.state = MLX5_UMR_STATE_RECOVER;
+			cq->gvmi->umrc.state = MLX5_UMR_STATE_RECOVER;
 
 		if (opcode == MLX5_CQE_REQ_ERR) {
 			wq = &(*cur_qp)->sq;
@@ -641,7 +642,7 @@ static int mlx5_ib_poll_one_umr(struct mlx5_ib_cq *cq, struct ib_wc *wc)
 {
 	struct mlx5_ib_dev *dev = to_dev(cq->ibcq.device);
 	struct mlx5r_umr_context *expected;
-	struct umr_common *umrc = &dev->umrc;
+	struct umr_common *umrc = &cq->gvmi->umrc;
 	struct mlx5_err_cqe err_cqe;
 	struct mlx5_cqe64 *cqe64;
 	struct mlx5_ib_wq *wq;
@@ -678,7 +679,7 @@ static int mlx5_ib_poll_one_umr(struct mlx5_ib_cq *cq, struct ib_wc *wc)
 	 * seen while the QP is NULL is forged. Teardown stops polling before
 	 * the QP is destroyed.
 	 */
-	ibqp = smp_load_acquire(&dev->umrc.qp);
+	ibqp = smp_load_acquire(&umrc->qp);
 	if (unlikely(!ibqp)) {
 		mlx5_ib_err(dev, "CQE on the UMR CQ before its QP is published\n");
 		goto forged_cqe;
@@ -768,7 +769,7 @@ forged_cqe:
 	 */
 	umrc->state = MLX5_UMR_STATE_ERR;
 	cq->umr_verify = false;
-	mlx5_trigger_health_work_force(dev->mdev);
+	mlx5_trigger_health_work_force(cq_to_mdev(cq));
 	return -EIO;
 }
 
@@ -965,10 +966,9 @@ static int create_cq_user(struct mlx5_ib_dev *dev, struct ib_udata *udata,
 			       &buf_size))
 		return -EINVAL;
 
-	cq->buf.umem = ib_umem_get_cq_buf_or_va(&dev->ib_dev, attrs,
-						ucmd.buf_addr,
-						buf_size,
-						IB_ACCESS_LOCAL_WRITE);
+	cq->buf.umem = ib_umem_get_cq_buf_or_va_with_dma_device(&dev->ib_dev,
+			cq->gvmi->dma_device, attrs, ucmd.buf_addr, buf_size,
+			IB_ACCESS_LOCAL_WRITE);
 	if (IS_ERR(cq->buf.umem))
 		return PTR_ERR(cq->buf.umem);
 
@@ -1152,8 +1152,19 @@ err_db:
 	return err;
 }
 
+static void drain_soft_wc(struct mlx5_ib_cq *cq)
+{
+	struct mlx5_ib_wc *soft_wc, *next;
+
+	list_for_each_entry_safe(soft_wc, next, &cq->wc_list, list) {
+		list_del(&soft_wc->list);
+		kfree(soft_wc);
+	}
+}
+
 static void destroy_cq_kernel(struct mlx5_ib_cq *cq)
 {
+	drain_soft_wc(cq);
 	free_cq_buf(cq_to_mdev(cq), &cq->buf);
 	mlx5_db_free(cq_to_mdev(cq), &cq->db);
 }
@@ -1186,6 +1197,9 @@ int mlx5_ib_create_user_cq(struct ib_cq *ibcq,
 	int vector = attr->comp_vector;
 	struct mlx5_ib_dev *dev = to_dev(ibdev);
 	struct mlx5_ib_cq *cq = to_mcq(ibcq);
+	struct mlx5_ib_ucontext *context =
+		rdma_udata_to_drv_context(udata, struct mlx5_ib_ucontext,
+					  ibucontext);
 	u32 out[MLX5_ST_SZ_DW(create_cq_out)];
 	int index;
 	int inlen;
@@ -1196,7 +1210,7 @@ int mlx5_ib_create_user_cq(struct ib_cq *ibcq,
 	int err;
 	u64 max_cq_entries;
 
-	cq->mdev = dev->mdev;
+	cq->gvmi = context->gvmi;
 	max_cq_entries = MLX5_CAP_GEN_LOGSZ_U64(cq_to_mdev(cq), log_max_cq_sz);
 
 	if (attr->cqe > max_cq_entries)
@@ -1281,6 +1295,7 @@ int mlx5_ib_create_cq(struct ib_cq *ibcq, const struct ib_cq_init_attr *attr,
 	struct mlx5_ib_dev *dev = to_dev(ibdev);
 	struct mlx5_ib_cq *cq = to_mcq(ibcq);
 	u32 out[MLX5_ST_SZ_DW(create_cq_out)];
+	struct mlx5r_gvmi *gvmi;
 	int index;
 	int inlen;
 	u32 *cqb = NULL;
@@ -1289,8 +1304,13 @@ int mlx5_ib_create_cq(struct ib_cq *ibcq, const struct ib_cq_init_attr *attr,
 	int eqn;
 	int err;
 	u64 max_cq_entries;
+	int i;
 
-	cq->mdev = dev->mdev;
+	cq->gvmi = &dev->gvmi[0];
+	mlx5r_for_each_gvmi(dev, gvmi, i) {
+		if (ibcq->cq_context == gvmi)
+			cq->gvmi = gvmi;
+	}
 	max_cq_entries = MLX5_CAP_GEN_LOGSZ_U64(cq_to_mdev(cq), log_max_cq_sz);
 
 	if (attr->cqe > max_cq_entries)
@@ -1306,6 +1326,7 @@ int mlx5_ib_create_cq(struct ib_cq *ibcq, const struct ib_cq_init_attr *attr,
 	spin_lock_init(&cq->lock);
 	INIT_LIST_HEAD(&cq->list_send_qp);
 	INIT_LIST_HEAD(&cq->list_recv_qp);
+	INIT_LIST_HEAD(&cq->wc_list);
 
 	cqe_size = cache_line_size() == 128 ? 128 : 64;
 	err = create_cq_kernel(cq, entries, cqe_size, &cqb, &index,
@@ -1342,7 +1363,6 @@ int mlx5_ib_create_cq(struct ib_cq *ibcq, const struct ib_cq_init_attr *attr,
 	mlx5_ib_dbg(dev, "cqn 0x%x\n", cq->mcq.cqn);
 	cq->mcq.event = mlx5_ib_cq_event;
 
-	INIT_LIST_HEAD(&cq->wc_list);
 	kvfree(cqb);
 	return 0;
 
@@ -1489,9 +1509,9 @@ static int resize_user(struct mlx5_ib_dev *dev, struct mlx5_ib_cq *cq,
 	if (ucmd.cqe_size && SIZE_MAX / ucmd.cqe_size <= entries - 1)
 		return -EINVAL;
 
-	umem = ib_umem_get_cq_buf_or_va(&dev->ib_dev, NULL, ucmd.buf_addr,
-					(size_t)ucmd.cqe_size * entries,
-					IB_ACCESS_LOCAL_WRITE);
+	umem = ib_umem_get_cq_buf_or_va_with_dma_device(&dev->ib_dev,
+			cq->gvmi->dma_device, NULL, ucmd.buf_addr,
+			(size_t)ucmd.cqe_size * entries, IB_ACCESS_LOCAL_WRITE);
 	if (IS_ERR(umem)) {
 		err = PTR_ERR(umem);
 		return err;
