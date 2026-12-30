@@ -488,19 +488,18 @@ static void ata_force_xfermask(struct ata_device *dev)
 }
 
 static const struct ata_force_ent *
-ata_force_get_fe_for_dev(struct ata_device *dev)
+ata_force_get_fe_for_dev(struct ata_device *dev, int *idx)
 {
 	const struct ata_force_ent *fe;
 	int devno = dev->link->pmp + dev->devno;
 	int alt_devno = devno;
-	int i;
 
 	/* allow n.15/16 for devices attached to host port */
 	if (ata_is_host_link(dev->link))
 		alt_devno += 15;
 
-	for (i = 0; i < ata_force_tbl_size; i++) {
-		fe = &ata_force_tbl[i];
+	for (; *idx < ata_force_tbl_size; (*idx)++) {
+		fe = &ata_force_tbl[*idx];
 		if (fe->port != -1 && fe->port != dev->link->ap->print_id)
 			continue;
 
@@ -508,6 +507,7 @@ ata_force_get_fe_for_dev(struct ata_device *dev)
 		    fe->device != alt_devno)
 			continue;
 
+		(*idx)++;
 		return fe;
 	}
 
@@ -527,19 +527,19 @@ ata_force_get_fe_for_dev(struct ata_device *dev)
  */
 static void ata_force_quirks(struct ata_device *dev)
 {
-	const struct ata_force_ent *fe = ata_force_get_fe_for_dev(dev);
+	const struct ata_force_ent *fe;
+	int idx = 0;
 
-	if (!fe)
-		return;
+	while ((fe = ata_force_get_fe_for_dev(dev, &idx))) {
+		if (!(~dev->quirks & fe->param.quirk_on) &&
+		    !(dev->quirks & fe->param.quirk_off))
+			continue;
 
-	if (!(~dev->quirks & fe->param.quirk_on) &&
-	    !(dev->quirks & fe->param.quirk_off))
-		return;
+		dev->quirks |= fe->param.quirk_on;
+		dev->quirks &= ~fe->param.quirk_off;
 
-	dev->quirks |= fe->param.quirk_on;
-	dev->quirks &= ~fe->param.quirk_off;
-
-	ata_dev_notice(dev, "FORCE: modified (%s)\n", fe->param.name);
+		ata_dev_notice(dev, "FORCE: modified (%s)\n", fe->param.name);
+	}
 }
 #else
 static inline void ata_force_pflags(struct ata_port *ap) { }
@@ -2059,6 +2059,10 @@ void ata_dev_power_set_standby(struct ata_device *dev)
 	struct ata_taskfile tf;
 	unsigned int err_mask;
 
+	/* Issue STANDBY IMMEDIATE command only if supported by the device */
+	if (!ata_dev_power_init_tf(dev, &tf, false))
+		return;
+
 	/* If the device is already sleeping or in standby, do nothing. */
 	if ((dev->flags & ATA_DFLAG_SLEEPING) ||
 	    !ata_dev_power_is_active(dev))
@@ -2075,10 +2079,6 @@ void ata_dev_power_set_standby(struct ata_device *dev)
 
 	if ((ap_flags & ATA_FLAG_NO_HIBERNATE_SPINDOWN) &&
 	    system_entering_hibernation())
-		return;
-
-	/* Issue STANDBY IMMEDIATE command only if supported by the device */
-	if (!ata_dev_power_init_tf(dev, &tf, false))
 		return;
 
 	ata_dev_notice(dev, "Entering standby power mode\n");
@@ -4203,7 +4203,8 @@ static const struct ata_dev_quirk_value __ata_dev_max_sec_quirks[] = {
 	{ "LITEON CX1-JB*-HP",		NULL,		1024 },
 	{ "LITEON EP1-*",		NULL,		1024 },
 	{ "DELLBOSS VD",		"MV.R00-0",	8191 },
-	{ "INTEL SSDSC2KG480G8",	"XCV10120",	8191 },
+	{ "INTEL SSDSC2K[BG]480G8",	"XCV10120",	8191 },
+	{ "INTEL SSDSCKKB240G8",	"XC311102",	8191 },
 	{ },
 };
 
@@ -4304,6 +4305,7 @@ static const struct ata_dev_quirks_entry __ata_dev_quirks[] = {
 						ATA_QUIRK_FIRMWARE_WARN },
 
 	/* ADATA devices with LPM issues. */
+	{ "ADATA SU650",	"XD0R3C0F",	ATA_QUIRK_NOLPM },
 	{ "ADATA SU680",	NULL,		ATA_QUIRK_NOLPM },
 
 	/* Seagate disks with LPM issues */
@@ -4330,8 +4332,6 @@ static const struct ata_dev_quirks_entry __ata_dev_quirks[] = {
 
 	/* devices which puke on READ_NATIVE_MAX */
 	{ "HDS724040KLSA80",	"KFAOA20N",	ATA_QUIRK_BROKEN_HPA },
-	{ "WDC WD3200JD-00KLB0", "WD-WCAMR1130137", ATA_QUIRK_BROKEN_HPA },
-	{ "WDC WD2500JD-00HBB0", "WD-WMAL71490727", ATA_QUIRK_BROKEN_HPA },
 	{ "MAXTOR 6L080L4",	"A93.0500",	ATA_QUIRK_BROKEN_HPA },
 
 	/* this one allows HPA unlocking but fails IOs on the area */
@@ -4470,10 +4470,12 @@ static const struct ata_dev_quirks_entry __ata_dev_quirks[] = {
 
 	{ "Micron*",			NULL,	ATA_QUIRK_ZERO_AFTER_TRIM },
 	{ "Crucial*",			NULL,	ATA_QUIRK_ZERO_AFTER_TRIM },
-	{ "INTEL SSDSC2KG480G8", "XCV10120",	ATA_QUIRK_ZERO_AFTER_TRIM |
+	{ "INTEL SSDSC2K[BG]480G8", "XCV10120",	ATA_QUIRK_ZERO_AFTER_TRIM |
 						ATA_QUIRK_MAX_SEC },
 	{ "INTEL*SSDSC2CT*",		NULL,	ATA_QUIRK_ZERO_AFTER_TRIM |
 						ATA_QUIRK_NO_FUA },
+	{ "INTEL SSDSCKKB240G8", "XC311102",	ATA_QUIRK_ZERO_AFTER_TRIM |
+						ATA_QUIRK_MAX_SEC },
 	{ "INTEL*SSD*",			NULL,	ATA_QUIRK_ZERO_AFTER_TRIM },
 	{ "SSD*INTEL*",			NULL,	ATA_QUIRK_ZERO_AFTER_TRIM },
 	{ "Samsung*SSD*",		NULL,	ATA_QUIRK_ZERO_AFTER_TRIM },
@@ -4557,9 +4559,16 @@ static u64 ata_dev_get_max_sec_quirk_value(struct ata_device *dev)
 	u64 val = 0;
 
 #ifdef CONFIG_ATA_FORCE
-	const struct ata_force_ent *fe = ata_force_get_fe_for_dev(dev);
-	if (fe && (fe->param.quirk_on & ATA_QUIRK_MAX_SEC) && fe->param.value)
-		val = fe->param.value;
+	{
+		const struct ata_force_ent *fe;
+		int idx = 0;
+
+		while ((fe = ata_force_get_fe_for_dev(dev, &idx))) {
+			if ((fe->param.quirk_on & ATA_QUIRK_MAX_SEC) &&
+			    fe->param.value)
+				val = fe->param.value;
+		}
+	}
 #endif
 	if (val)
 		goto out;
@@ -5894,13 +5903,11 @@ EXPORT_SYMBOL_GPL(ata_host_put);
 struct ata_host *ata_host_alloc(struct device *dev, int n_ports)
 {
 	struct ata_host *host;
-	size_t sz;
 	int i;
 	void *dr;
 
 	/* alloc a container for our list of ATA ports (buses) */
-	sz = sizeof(struct ata_host) + n_ports * sizeof(void *);
-	host = kzalloc(sz, GFP_KERNEL);
+	host = kzalloc_flex(*host, ports, n_ports);
 	if (!host)
 		return NULL;
 

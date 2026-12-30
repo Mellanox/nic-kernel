@@ -175,6 +175,9 @@ static int wacom_raw_event(struct hid_device *hdev, struct hid_report *report,
 	if (wacom->wacom_wac.features.type == BOOTLOADER)
 		return 0;
 
+	if (size < hid_report_len(report))
+		return 0;
+
 	if (wacom_wac_pen_serial_enforce(hdev, report, raw_data, size))
 		return -1;
 
@@ -1495,7 +1498,7 @@ static int wacom_led_groups_alloc_and_register_one(struct device *dev,
 	if (!devres_open_group(dev, &wacom->led.groups[group_id], GFP_KERNEL))
 		return -ENOMEM;
 
-	leds = devm_kcalloc(dev, count, sizeof(struct wacom_led), GFP_KERNEL);
+	leds = devm_kzalloc_objs(dev, struct wacom_led, count);
 	if (!leds) {
 		error = -ENOMEM;
 		goto err;
@@ -1595,8 +1598,7 @@ static int wacom_led_groups_allocate(struct wacom *wacom, int count)
 	struct wacom_group_leds *groups;
 	int error;
 
-	groups = devm_kcalloc(dev, count, sizeof(struct wacom_group_leds),
-			      GFP_KERNEL);
+	groups = devm_kzalloc_objs(dev, struct wacom_group_leds, count);
 	if (!groups)
 		return -ENOMEM;
 
@@ -2059,8 +2061,7 @@ static int wacom_initialize_remotes(struct wacom *wacom)
 	if (wacom->wacom_wac.features.type != REMOTE)
 		return 0;
 
-	remote = devm_kzalloc(&wacom->hdev->dev, sizeof(*wacom->remote),
-			      GFP_KERNEL);
+	remote = devm_kzalloc_obj(&wacom->hdev->dev, *wacom->remote);
 	if (!remote)
 		return -ENOMEM;
 
@@ -2619,7 +2620,7 @@ static void wacom_wireless_work(struct work_struct *work)
 
 	wacom_destroy_battery(wacom);
 
-	if (!usbdev)
+	if (!usbdev || usbdev->config->desc.bNumInterfaces < 3)
 		return;
 
 	/* Stylus interface */
@@ -2889,16 +2890,16 @@ static void wacom_mode_change_work(struct work_struct *work)
 
 	if (pen) {
 		wacom1 = hid_get_drvdata(pen);
-		wacom_release_resources(wacom1);
 		hid_hw_stop(wacom1->hdev);
+		wacom_release_resources(wacom1);
 		wacom1->wacom_wac.has_mode_change = true;
 		wacom1->wacom_wac.is_direct_mode = is_direct;
 	}
 
 	if (touch) {
 		wacom2 = hid_get_drvdata(touch);
-		wacom_release_resources(wacom2);
 		hid_hw_stop(wacom2->hdev);
+		wacom_release_resources(wacom2);
 		wacom2->wacom_wac.has_mode_change = true;
 		wacom2->wacom_wac.is_direct_mode = is_direct;
 	}
@@ -2934,7 +2935,7 @@ static int wacom_probe(struct hid_device *hdev,
 	/* hid-core sets this quirk for the boot interface */
 	hdev->quirks &= ~HID_QUIRK_NOGET;
 
-	wacom = devm_kzalloc(&hdev->dev, sizeof(struct wacom), GFP_KERNEL);
+	wacom = devm_kzalloc_obj(&hdev->dev, struct wacom);
 	if (!wacom)
 		return -ENOMEM;
 

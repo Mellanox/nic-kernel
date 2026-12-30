@@ -4,7 +4,6 @@
  * Copyright (C) Sunplus Tech / Tibbo Tech.
  */
 
-#include <linux/cleanup.h>
 #include <linux/bitfield.h>
 #include <linux/device.h>
 #include <linux/err.h>
@@ -516,12 +515,9 @@ static int sppctl_gpio_set_config(struct gpio_chip *chip, unsigned int offset,
 static void sppctl_gpio_dbg_show(struct seq_file *s, struct gpio_chip *chip)
 {
 	int i;
+	const char *label;
 
-	for (i = 0; i < chip->ngpio; i++) {
-		char *label __free(kfree) = gpiochip_dup_line_label(chip, i);
-		if (IS_ERR(label))
-			continue;
-
+	for_each_hwgpio(chip, i, label) {
 		seq_printf(s, " gpio-%03d (%-16.16s | %-16.16s)", i + chip->base,
 			   chip->names[i], label ?: "");
 		seq_printf(s, " %c", sppctl_gpio_get_direction(chip, i) ? 'I' : 'O');
@@ -540,7 +536,7 @@ static int sppctl_gpio_new(struct platform_device *pdev, struct sppctl_pdata *pc
 	struct gpio_chip *gchip;
 	int err;
 
-	spp_gchip = devm_kzalloc(&pdev->dev, sizeof(*spp_gchip), GFP_KERNEL);
+	spp_gchip = devm_kzalloc_obj(&pdev->dev, *spp_gchip);
 	if (!spp_gchip)
 		return -ENOMEM;
 	pctl->spp_gchip = spp_gchip;
@@ -867,8 +863,13 @@ static int sppctl_dt_node_to_map(struct pinctrl_dev *pctldev, struct device_node
 	for (i = 0; i < (*num_maps); i++) {
 		dt_pin = be32_to_cpu(list[i]);
 		pin_num = FIELD_GET(GENMASK(31, 24), dt_pin);
+		pin_type = FIELD_GET(GENMASK(23, 16), dt_pin);
+		pin_func = FIELD_GET(GENMASK(15, 8), dt_pin);
 
-		if (pin_num >= sppctl_pins_all_sz) {
+		if (pin_num >= sppctl_pins_all_sz ||
+		    (pin_type != SPPCTL_PCTL_G_GPIO &&
+		     pin_type != SPPCTL_PCTL_G_IOPP &&
+		     pin_func >= sppctl_list_funcs_sz)) {
 			dev_err(pctldev->dev, "Invalid pin property at index %d (0x%08x)\n",
 				i, dt_pin);
 			return -EINVAL;
@@ -1014,13 +1015,13 @@ static int sppctl_group_groups(struct platform_device *pdev)
 		if (sppctl_list_funcs[i].type == pinmux_type_grp)
 			sppctl->unq_grps_sz += sppctl_list_funcs[i].gnum;
 
-	sppctl->unq_grps = devm_kcalloc(&pdev->dev, sppctl->unq_grps_sz + 1,
-					sizeof(*sppctl->unq_grps), GFP_KERNEL);
+	sppctl->unq_grps = devm_kzalloc_objs(&pdev->dev, *sppctl->unq_grps,
+					     sppctl->unq_grps_sz + 1);
 	if (!sppctl->unq_grps)
 		return -ENOMEM;
 
-	sppctl->g2fp_maps = devm_kcalloc(&pdev->dev, sppctl->unq_grps_sz + 1,
-					 sizeof(*sppctl->g2fp_maps), GFP_KERNEL);
+	sppctl->g2fp_maps = devm_kzalloc_objs(&pdev->dev, *sppctl->g2fp_maps,
+					      sppctl->unq_grps_sz + 1);
 	if (!sppctl->g2fp_maps)
 		return -ENOMEM;
 
@@ -1100,7 +1101,7 @@ static int sppctl_probe(struct platform_device *pdev)
 	struct sppctl_pdata *sppctl;
 	int ret;
 
-	sppctl = devm_kzalloc(&pdev->dev, sizeof(*sppctl), GFP_KERNEL);
+	sppctl = devm_kzalloc_obj(&pdev->dev, *sppctl);
 	if (!sppctl)
 		return -ENOMEM;
 	platform_set_drvdata(pdev, sppctl);

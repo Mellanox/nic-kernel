@@ -186,6 +186,16 @@ u64 pm_runtime_autosuspend_expiration(struct device *dev)
 	if (autosuspend_delay < 0)
 		return 0;
 
+	/*
+	 * If the last_busy access below gets reordered before the initial usage
+	 * counter check in rpm_suspend(), last_busy updates made before any of
+	 * the following may be missed:
+	 * - rpm_drop_usage_count() in __pm_runtime_idle() and
+	 *   __pm_runtime_suspend(),
+	 * - the usage count update in pm_runtime_release_supplier(),
+	 * - the child_count update in rpm_release_parent().
+	 */
+	smp_rmb();
 	expires  = READ_ONCE(dev->power.last_busy);
 	expires += (u64)autosuspend_delay * NSEC_PER_MSEC;
 	if (expires > ktime_get_mono_fast_ns())
@@ -327,13 +337,23 @@ void pm_runtime_release_supplier(struct device_link *link)
 	struct device *supplier = link->supplier;
 
 	/*
-	 * The additional power.usage_count check is a safety net in case
-	 * the rpm_active refcount becomes saturated, in which case
-	 * refcount_dec_not_one() would return true forever, but it is not
-	 * strictly necessary.
+	 * Since rpm_suspend() may run as a whole right after the loop below,
+	 * prevent it from suspending the supplier without respecting its
+	 * autosuspend delay.  The last_busy update cannot be reordered with
+	 * the usage counter update in pm_runtime_put_noidle(), which is fully
+	 * ordered and pairs with the read memory barrier in
+	 * pm_runtime_autosuspend_expiration().
+	 */
+	pm_runtime_mark_last_busy(supplier);
+
+	/*
+	 * The rpm_active refcount value check is a safety net in
+	 * case it becomes saturated or underflows, which would cause
+	 * refcount_dec_not_one() to return true forever.  A valid
+	 * rpm_active value cast to an int is always greater than 0.
 	 */
 	while (refcount_dec_not_one(&link->rpm_active) &&
-	       atomic_read(&supplier->power.usage_count) > 0)
+	       (int)refcount_read(&link->rpm_active) > 0)
 		pm_runtime_put_noidle(supplier);
 }
 
@@ -343,6 +363,9 @@ static void __rpm_put_suppliers(struct device *dev, bool try_to_suspend)
 
 	list_for_each_entry_rcu(link, &dev->links.suppliers, c_node,
 				device_links_read_lock_held()) {
+		if (!device_link_test(link, DL_FLAG_PM_RUNTIME))
+			continue;
+
 		pm_runtime_release_supplier(link);
 		if (try_to_suspend)
 			pm_request_idle(link->supplier);
@@ -515,6 +538,13 @@ static int rpm_idle(struct device *dev, int rpmflags)
 	else if (dev->power.idle_notification)
 		retval = -EINPROGRESS;
 
+	/*
+	 * Since an autosuspend timer may be running and the new last_busy value
+	 * needs to be seen by it, update last_busy before returning an error or
+	 * dropping the spinlock and allowing the timer function to grab it.
+	 */
+	pm_runtime_mark_last_busy(dev);
+
 	if (retval)
 		goto out;
 
@@ -557,7 +587,30 @@ static int rpm_idle(struct device *dev, int rpmflags)
 
  out:
 	trace_rpm_return_int(dev, _THIS_IP_, retval);
-	return retval ? retval : rpm_suspend(dev, rpmflags | RPM_AUTO);
+	if (retval)
+		return retval;
+
+	pm_runtime_mark_last_busy(dev);
+	return rpm_suspend(dev, rpmflags | RPM_AUTO);
+}
+
+static void rpm_release_parent(struct device *parent)
+{
+	/*
+	 * Since rpm_suspend() may run as a whole for parent right after its
+	 * child_count update below, prevent it from suspending parent without
+	 * respecting its autosuspend delay.
+	 */
+	if (!parent->power.ignore_children)
+		pm_runtime_mark_last_busy(parent);
+
+	/*
+	 * A successful atomic_add_unless() call is a memory barrier which is
+	 * sufficient to enforce the requisite ordering with respect to the
+	 * last_busy update above and it pairs with the read memory barrier in
+	 * pm_runtime_autosuspend_expiration().
+	 */
+	atomic_add_unless(&parent->power.child_count, -1, 0);
 }
 
 /**
@@ -705,7 +758,7 @@ static int rpm_suspend(struct device *dev, int rpmflags)
 
 	if (dev->parent) {
 		parent = dev->parent;
-		atomic_add_unless(&parent->power.child_count, -1, 0);
+		rpm_release_parent(parent);
 	}
 	wake_up_all(&dev->power.wait_queue);
 
@@ -780,7 +833,8 @@ static int rpm_suspend(struct device *dev, int rpmflags)
  * suspending (deferred_resume) or wait for it to finish.  If the RPM_ASYNC
  * flag is set then queue a resume request; otherwise run the
  * ->runtime_resume() callback directly.  Queue an idle notification for the
- * device if the resume succeeded.
+ * device if the resume succeeded or the device's runtime PM status was
+ * RPM_ACTIVE to start with.
  *
  * This function must be called under dev->power.lock with interrupts disabled.
  */
@@ -820,7 +874,7 @@ static int rpm_resume(struct device *dev, int rpmflags)
 
 	if (dev->power.runtime_status == RPM_ACTIVE) {
 		retval = 1;
-		goto out;
+		goto success;
 	}
 
 	if (dev->power.runtime_status == RPM_RESUMING ||
@@ -945,14 +999,16 @@ static int rpm_resume(struct device *dev, int rpmflags)
 	} else {
  no_callback:
 		__update_runtime_status(dev, RPM_ACTIVE);
-		pm_runtime_mark_last_busy(dev);
 		if (parent)
 			atomic_inc(&parent->power.child_count);
 	}
 	wake_up_all(&dev->power.wait_queue);
 
-	if (retval >= 0)
-		rpm_idle(dev, RPM_ASYNC);
+	if (retval < 0)
+		goto out;
+
+ success:
+	rpm_idle(dev, RPM_ASYNC);
 
  out:
 	if (parent && !dev->power.irq_safe) {
@@ -1119,6 +1175,15 @@ int __pm_runtime_idle(struct device *dev, int rpmflags)
 	int retval;
 
 	if (rpmflags & RPM_GET_PUT) {
+		/*
+		 * Since rpm_suspend() may run as a whole right after the usage
+		 * counter decrementation below, prevent it from suspending the
+		 * device without respecting its autosuspend delay.  The
+		 * requisite ordering is enforced by rpm_drop_usage_count(),
+		 * which is an implicit memory barrier and pairs with the
+		 * explicit one in pm_runtime_autosuspend_expiration().
+		 */
+		pm_runtime_mark_last_busy(dev);
 		retval = rpm_drop_usage_count(dev);
 		if (retval < 0) {
 			return retval;
@@ -1363,7 +1428,7 @@ int __pm_runtime_set_status(struct device *dev, unsigned int status)
 		goto out_set;
 
 	if (status == RPM_SUSPENDED) {
-		atomic_add_unless(&parent->power.child_count, -1, 0);
+		rpm_release_parent(parent);
 		notify_parent = !parent->power.ignore_children;
 	} else {
 		spin_lock_nested(&parent->power.lock, SINGLE_DEPTH_NESTING);
@@ -1910,7 +1975,7 @@ void pm_runtime_reinit(struct device *dev)
 void pm_runtime_remove(struct device *dev)
 {
 	__pm_runtime_disable(dev, false);
-	flush_work(&dev->power.work);
+	cancel_work_sync(&dev->power.work);
 	pm_runtime_reinit(dev);
 }
 

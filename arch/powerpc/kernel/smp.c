@@ -824,7 +824,9 @@ static int parse_thread_groups(struct device_node *dn,
 	int i = 0;
 
 	count = of_property_count_u32_elems(dn, "ibm,thread-groups");
-	thread_group_array = kcalloc(count, sizeof(u32), GFP_KERNEL);
+	if (count < 0)
+		return count;
+	thread_group_array = kzalloc_objs(u32, count);
 	if (!thread_group_array)
 		return -ENOMEM;
 	ret = of_property_read_u32_array(dn, "ibm,thread-groups",
@@ -1052,10 +1054,6 @@ struct cpumask *cpu_coregroup_mask(int cpu)
 
 static bool has_coregroup_support(void)
 {
-	/* Coregroup identification not available on shared systems */
-	if (is_shared_processor())
-		return 0;
-
 	return coregroup_enabled;
 }
 

@@ -206,7 +206,7 @@ static int imx91_tmu_change_mode(struct thermal_zone_device *tz, enum thermal_de
 	int ret;
 
 	if (mode == THERMAL_DEVICE_ENABLED) {
-		ret = pm_runtime_get(tmu->dev);
+		ret = pm_runtime_resume_and_get(tmu->dev);
 		if (ret < 0)
 			return ret;
 
@@ -239,7 +239,7 @@ static int imx91_tmu_probe(struct platform_device *pdev)
 	int irq, ret;
 	u32 div;
 
-	tmu = devm_kzalloc(dev, sizeof(struct imx91_tmu), GFP_KERNEL);
+	tmu = devm_kzalloc_obj(dev, struct imx91_tmu);
 	if (!tmu)
 		return -ENOMEM;
 

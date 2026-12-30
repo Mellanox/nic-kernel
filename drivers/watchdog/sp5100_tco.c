@@ -271,6 +271,24 @@ static bool sp5100_tco_allow_unreserved_mmio(struct sp5100_tco *tco,
 	       dmi_check_system(sp5100_tco_unreserved_mmio_dmi);
 }
 
+/*
+ * The HP t630 Thin Client firmware leaves EFCH_PM_DECODEEN_WDT_TMREN clear,
+ * so the watchdog reports itself disabled. As on later EFCH versions, this
+ * bit both enables decoding of EFCH_PM_WDT_ADDR and starts the timer.
+ * The firmware also places the integrated GPU's register BAR at
+ * EFCH_PM_WDT_ADDR, so on this system set the bit, but access the
+ * watchdog only through its ACPI MMIO alias.
+ */
+static const struct dmi_system_id sp5100_tco_efch_alias_only_dmi[] = {
+	{
+		.matches = {
+			DMI_MATCH(DMI_SYS_VENDOR, "HP"),
+			DMI_MATCH(DMI_PRODUCT_NAME, "HP t630 Thin Client"),
+		},
+	},
+	{}
+};
+
 static u32 sp5100_tco_request_region(struct device *dev,
 				     u32 mmio_addr,
 				     const char *dev_name)
@@ -407,16 +425,13 @@ static int sp5100_tco_setupdevice_mmio(struct device *dev,
 	struct sp5100_tco *tco = watchdog_get_drvdata(wdd);
 	const char *dev_name = SB800_DEVNAME;
 	u32 mmio_addr = 0, alt_mmio_addr = 0;
-	struct resource *res;
 	void __iomem *addr;
 	int ret;
 	u32 val;
 
-	res = request_mem_region_muxed(EFCH_PM_ACPI_MMIO_PM_ADDR,
-				       EFCH_PM_ACPI_MMIO_PM_SIZE,
-				       "sp5100_tco");
-
-	if (!res) {
+	if (!request_mem_region_muxed(EFCH_PM_ACPI_MMIO_PM_ADDR,
+				      EFCH_PM_ACPI_MMIO_PM_SIZE,
+				      "sp5100_tco")) {
 		dev_err(dev,
 			"Memory region 0x%08x already in use\n",
 			EFCH_PM_ACPI_MMIO_PM_ADDR);
@@ -467,8 +482,8 @@ out:
 	if (addr)
 		iounmap(addr);
 
-	release_resource(res);
-	kfree(res);
+	release_mem_region(EFCH_PM_ACPI_MMIO_PM_ADDR,
+			   EFCH_PM_ACPI_MMIO_PM_SIZE);
 
 	return ret;
 }
@@ -530,14 +545,24 @@ static int sp5100_tco_setupdevice(struct device *dev,
 		break;
 	case efch:
 		dev_name = SB800_DEVNAME;
-		val = sp5100_tco_read_pm_reg8(EFCH_PM_DECODEEN);
-		if (val & EFCH_PM_DECODEEN_WDT_TMREN)
-			mmio_addr = EFCH_PM_WDT_ADDR;
-
 		val = sp5100_tco_read_pm_reg8(EFCH_PM_ISACONTROL);
 		if (val & EFCH_PM_ISACONTROL_MMIOEN)
 			alt_mmio_addr = EFCH_PM_ACPI_MMIO_ADDR +
 				EFCH_PM_ACPI_MMIO_WDT_OFFSET;
+
+		val = sp5100_tco_read_pm_reg8(EFCH_PM_DECODEEN);
+		if (dmi_check_system(sp5100_tco_efch_alias_only_dmi)) {
+			if (alt_mmio_addr &&
+			    !(val & EFCH_PM_DECODEEN_WDT_TMREN)) {
+				dev_info(dev, "Enabling watchdog timer\n");
+				sp5100_tco_update_pm_reg8(EFCH_PM_DECODEEN, 0xff,
+							  EFCH_PM_DECODEEN_WDT_TMREN);
+			}
+			break;
+		}
+
+		if (val & EFCH_PM_DECODEEN_WDT_TMREN)
+			mmio_addr = EFCH_PM_WDT_ADDR;
 		break;
 	default:
 		return -ENODEV;
@@ -575,7 +600,7 @@ static int sp5100_tco_probe(struct platform_device *pdev)
 	struct sp5100_tco *tco;
 	int ret;
 
-	tco = devm_kzalloc(dev, sizeof(*tco), GFP_KERNEL);
+	tco = devm_kzalloc_obj(dev, *tco);
 	if (!tco)
 		return -ENOMEM;
 

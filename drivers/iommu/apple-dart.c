@@ -981,9 +981,10 @@ static struct iommu_group *apple_dart_device_group(struct device *dev)
 #endif
 		group = generic_device_group(dev);
 
-	res = ERR_PTR(-ENOMEM);
-	if (!group)
+	if (IS_ERR(group)) {
+		res = group;
 		goto out;
+	}
 
 	group_master_cfg = iommu_group_get_iommudata(group);
 	if (group_master_cfg) {
@@ -1001,6 +1002,7 @@ static struct iommu_group *apple_dart_device_group(struct device *dev)
 					   GFP_KERNEL);
 		if (!group_master_cfg) {
 			iommu_group_put(group);
+			res = ERR_PTR(-ENOMEM);
 			goto out;
 		}
 
@@ -1166,7 +1168,7 @@ static int apple_dart_probe(struct platform_device *pdev)
 	struct apple_dart *dart;
 	struct device *dev = &pdev->dev;
 
-	dart = devm_kzalloc(dev, sizeof(*dart), GFP_KERNEL);
+	dart = devm_kzalloc_obj(dev, *dart);
 	if (!dart)
 		return -ENOMEM;
 

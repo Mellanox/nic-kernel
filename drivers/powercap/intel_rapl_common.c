@@ -1139,21 +1139,23 @@ static struct rapl_pmu rapl_pmu;
 
 /* PMU helpers */
 
-static void set_pmu_cpumask(struct rapl_package *rp, cpumask_var_t mask)
+static int get_pmu_cpu(struct rapl_package *rp)
 {
 	int cpu;
 
 	if (!rp->has_pmu)
-		return;
+		return nr_cpu_ids;
 
 	/* Only TPMI & MSR RAPL are supported for now */
 	if (rp->priv->type != RAPL_IF_TPMI && rp->priv->type != RAPL_IF_MSR)
-		return;
+		return nr_cpu_ids;
 
 	/* TPMI/MSR RAPL uses any CPU in the package for PMU */
 	for_each_online_cpu(cpu)
 		if (topology_physical_package_id(cpu) == rp->id)
-			cpumask_set_cpu(cpu, mask);
+			return cpu;
+
+	return nr_cpu_ids;
 }
 
 static bool is_rp_pmu_cpu(struct rapl_package *rp, int cpu)
@@ -1435,6 +1437,7 @@ static ssize_t cpumask_show(struct device *dev,
 {
 	struct rapl_package *rp;
 	cpumask_var_t cpu_mask;
+	int cpu;
 	int ret;
 
 	if (!alloc_cpumask_var(&cpu_mask, GFP_KERNEL))
@@ -1446,7 +1449,9 @@ static ssize_t cpumask_show(struct device *dev,
 
 	/* Choose a cpu for each RAPL Package */
 	list_for_each_entry(rp, &rapl_packages, plist) {
-		set_pmu_cpumask(rp, cpu_mask);
+		cpu = get_pmu_cpu(rp);
+		if (cpu < nr_cpu_ids)
+			cpumask_set_cpu(cpu, cpu_mask);
 	}
 	cpus_read_unlock();
 
@@ -1721,15 +1726,16 @@ EXPORT_SYMBOL_NS_GPL(rapl_remove_package, "INTEL_RAPL");
  * 1. AMD/HYGON platforms use per-PKG package energy counter
  * 2. For Intel platforms
  *	2.1 CLX-AP platform has per-DIE package energy counter
- *	2.2 Other platforms that uses MSR RAPL are single die systems so the
- *          package energy counter can be considered as per-PKG/per-DIE,
- *          here it is considered as per-DIE.
+ *	2.2 Other platforms that use MSR RAPL have per-PKG package energy
+ *	    counter, even if they enumerate multiple dies per package.
  *	2.3 New platforms that use TPMI RAPL doesn't care about the
  *	    scope because they are not MSR/CPU based.
  */
-#define rapl_msrs_are_pkg_scope()				\
-	(boot_cpu_data.x86_vendor == X86_VENDOR_AMD ||	\
-	 boot_cpu_data.x86_vendor == X86_VENDOR_HYGON)
+#define rapl_msrs_are_die_scope()				\
+	(boot_cpu_data.x86_vfm == INTEL_SKYLAKE_X &&		\
+	 topology_max_dies_per_package() > 1)
+
+#define rapl_msrs_are_pkg_scope()	(!rapl_msrs_are_die_scope())
 
 /* caller to ensure CPU hotplug lock is held */
 struct rapl_package *rapl_find_package_domain_cpuslocked(int id, struct rapl_if_priv *priv,
@@ -1873,9 +1879,11 @@ static int rapl_pm_callback(struct notifier_block *nb,
 {
 	switch (mode) {
 	case PM_SUSPEND_PREPARE:
+	case PM_HIBERNATION_PREPARE:
 		power_limit_state_save();
 		break;
 	case PM_POST_SUSPEND:
+	case PM_POST_HIBERNATION:
 		power_limit_state_restore();
 		break;
 	}

@@ -49,6 +49,7 @@ static const struct regmap_config thc_regmap_cfg = {
 	.reg_write = thc_regmap_write,
 	.cache_type = REGCACHE_NONE,
 	.fast_io = true,
+	.use_raw_spinlock = true,
 	.rd_table = &thc_rw_table,
 	.wr_table = &thc_rw_table,
 	.volatile_table	= &thc_rw_table,
@@ -197,7 +198,7 @@ struct thc_device *thc_dev_init(struct device *device, void __iomem *mem_addr)
 	struct thc_device *thc_dev;
 	int ret;
 
-	thc_dev = devm_kzalloc(device, sizeof(*thc_dev), GFP_KERNEL);
+	thc_dev = devm_kzalloc_obj(device, *thc_dev);
 	if (!thc_dev)
 		return ERR_PTR(-ENOMEM);
 

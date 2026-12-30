@@ -139,7 +139,6 @@ static const struct imx_sc_pd_range imx8qxp_scu_pd_ranges[] = {
 	{ "sdhc", IMX_SC_R_SDHC_0, 3, true, 0 },
 	{ "enet", IMX_SC_R_ENET_0, 2, true, 0 },
 	{ "nand", IMX_SC_R_NAND, 1, false, 0 },
-	{ "mlb", IMX_SC_R_MLB_0, 1, true, 0 },
 
 	/* AUDIO SS */
 	{ "audio-pll0", IMX_SC_R_AUDIO_PLL_0, 1, false, 0 },
@@ -420,7 +419,7 @@ imx_scu_add_pm_domain(struct device *dev, int idx,
 	if (!imx_sc_rm_is_resource_owned(pm_ipc_handle, pd_ranges->rsrc + idx))
 		return NULL;
 
-	sc_pd = devm_kzalloc(dev, sizeof(*sc_pd), GFP_KERNEL);
+	sc_pd = devm_kzalloc_obj(dev, *sc_pd);
 	if (!sc_pd)
 		return ERR_PTR(-ENOMEM);
 
@@ -479,11 +478,11 @@ static int imx_scu_init_pm_domains(struct device *dev,
 	for (i = 0; i < pd_soc->num_ranges; i++)
 		count += pd_ranges[i].num;
 
-	domains = devm_kcalloc(dev, count, sizeof(*domains), GFP_KERNEL);
+	domains = devm_kzalloc_objs(dev, *domains, count);
 	if (!domains)
 		return -ENOMEM;
 
-	pd_data = devm_kzalloc(dev, sizeof(*pd_data), GFP_KERNEL);
+	pd_data = devm_kzalloc_obj(dev, *pd_data);
 	if (!pd_data)
 		return -ENOMEM;
 

@@ -1581,7 +1581,7 @@ static int qcom_spi_probe(struct platform_device *pdev)
 	struct resource *res;
 	int ret;
 
-	qspi = devm_kzalloc(dev, sizeof(*qspi), GFP_KERNEL);
+	qspi = devm_kzalloc_obj(dev, *qspi);
 	if (!qspi)
 		return -ENOMEM;
 
@@ -1668,7 +1668,7 @@ err_register_controller:
 err_spi_init:
 	qcom_nandc_unalloc(snandc);
 err_snand_alloc:
-	dma_unmap_resource(dev, res->start, resource_size(res),
+	dma_unmap_resource(dev, snandc->base_dma, resource_size(res),
 			   DMA_BIDIRECTIONAL, 0);
 	return ret;
 }

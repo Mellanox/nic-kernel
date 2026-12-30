@@ -96,7 +96,7 @@ static void for_each_fw_node(struct fw_card *card, struct fw_node *root,
 
 static void free_fw_node(struct fw_card *card, struct fw_node *node, struct fw_node *parent)
 {
-	kfree(node);
+	fw_node_put(node);
 }
 
 /*
@@ -525,6 +525,6 @@ __must_not_hold(&card->topology_map.lock)
 }
 EXPORT_SYMBOL(fw_core_handle_bus_reset);
 
-#ifdef CONFIG_FIREWIRE_KUNIT_NODE_TREE_TEST
+#if IS_REACHABLE(CONFIG_FIREWIRE_KUNIT_NODE_TREE_TEST)
 #include "node-tree-test.c"
 #endif

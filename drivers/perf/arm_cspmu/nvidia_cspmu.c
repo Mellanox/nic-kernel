@@ -535,7 +535,7 @@ static int pcie_tgt_init_data(struct arm_cspmu *cspmu)
 	struct nv_cspmu_ctx *ctx = to_nv_cspmu_ctx(cspmu);
 	struct device *dev = cspmu->dev;
 
-	data = devm_kzalloc(dev, sizeof(struct pcie_tgt_data), GFP_KERNEL);
+	data = devm_kzalloc_obj(dev, struct pcie_tgt_data);
 	if (!data)
 		return -ENOMEM;
 
@@ -555,7 +555,10 @@ static int pcie_tgt_init_data(struct arm_cspmu *cspmu)
 
 	rentry = list_first_entry_or_null(
 		&resource_list, struct resource_entry, node);
-	if (rentry) {
+	if (!rentry) {
+		dev_err(dev, "no address filter resource\n");
+		ret = -ENODEV;
+	} else {
 		data->addr_filter_reg = devm_ioremap_resource(dev, rentry->res);
 		ret = 0;
 	}
@@ -586,7 +589,7 @@ static struct pcie_tgt_data *pcie_tgt_get_data(struct arm_cspmu *cspmu)
 	return ctx->data;
 }
 
-/* Find the first available address filter slot. */
+/* Find an active matching filter or a free slot for allocation. */
 static int pcie_tgt_find_addr_idx(struct arm_cspmu *cspmu, u64 base, u64 mask,
 	bool is_reset)
 {
@@ -594,11 +597,17 @@ static int pcie_tgt_find_addr_idx(struct arm_cspmu *cspmu, u64 base, u64 mask,
 	struct pcie_tgt_data *data = pcie_tgt_get_data(cspmu);
 
 	for (i = 0; i < NV_PCIE_TGT_ADDR_COUNT; i++) {
-		if (!is_reset && data->addr_filter[i].refcount == 0)
+		if (data->addr_filter[i].refcount > 0 &&
+		    data->addr_filter[i].base == base &&
+		    data->addr_filter[i].mask == mask)
 			return i;
+	}
 
-		if (data->addr_filter[i].base == base &&
-			data->addr_filter[i].mask == mask)
+	if (is_reset)
+		return -ENODEV;
+
+	for (i = 0; i < NV_PCIE_TGT_ADDR_COUNT; i++) {
+		if (data->addr_filter[i].refcount == 0)
 			return i;
 	}
 
@@ -744,6 +753,10 @@ static void pcie_tgt_pmu_reset_ev_filter(struct arm_cspmu *cspmu,
 	bool addr_filter_en;
 	u64 base, mask;
 	int idx;
+
+	/* Cycle events never allocate an address-filter slot. */
+	if (event->hw.extra_reg.idx == cspmu->cycle_counter_logical_idx)
+		return;
 
 	addr_filter_en = pcie_tgt_pmu_addr_en(event);
 	if (!addr_filter_en)
@@ -1008,7 +1021,7 @@ static int nv_cspmu_init_ops(struct arm_cspmu *cspmu)
 	struct arm_cspmu_impl_ops *impl_ops = &cspmu->impl.ops;
 	const struct nv_cspmu_match *match = nv_cspmu_match;
 
-	ctx = devm_kzalloc(dev, sizeof(struct nv_cspmu_ctx), GFP_KERNEL);
+	ctx = devm_kzalloc_obj(dev, struct nv_cspmu_ctx);
 	if (!ctx)
 		return -ENOMEM;
 

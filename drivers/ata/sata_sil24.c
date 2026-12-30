@@ -860,8 +860,8 @@ static enum ata_completion_errors sil24_qc_prep(struct ata_queued_cmd *qc)
 	} else {
 		prb = &cb->atapi.prb;
 		sge = cb->atapi.sge;
-		memset(cb->atapi.cdb, 0, sizeof(cb->atapi.cdb));
-		memcpy(cb->atapi.cdb, qc->cdb, qc->dev->cdb_len);
+		memcpy_and_pad(cb->atapi.cdb, sizeof(cb->atapi.cdb),
+			       qc->cdb, qc->dev->cdb_len, 0);
 
 		if (ata_is_data(qc->tf.protocol)) {
 			if (qc->tf.flags & ATA_TFLAG_WRITE)
@@ -1199,7 +1199,7 @@ static int sil24_port_start(struct ata_port *ap)
 	size_t cb_size = sizeof(*cb) * SIL24_MAX_CMDS;
 	dma_addr_t cb_dma;
 
-	pp = devm_kzalloc(dev, sizeof(*pp), GFP_KERNEL);
+	pp = devm_kzalloc_obj(dev, *pp);
 	if (!pp)
 		return -ENOMEM;
 

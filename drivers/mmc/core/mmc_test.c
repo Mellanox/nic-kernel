@@ -138,12 +138,12 @@ struct mmc_test_dbgfs_file {
  * @highmem: buffer for highmem tests
  * @area: information for performance tests
  * @gr: pointer to results of current testcase
- * @buffer: transfer buffer
+ * @buffer: transfer buffer, followed by the scratch buffer
  */
 struct mmc_test_card {
 	struct mmc_card	*card;
 
-	u8		scratch[BUFFER_SIZE];
+	u8		*scratch;
 #ifdef CONFIG_HIGHMEM
 	struct page	*highmem;
 #endif
@@ -357,6 +357,7 @@ static struct mmc_test_mem *mmc_test_alloc_mem(unsigned long min_sz,
 	mem = kzalloc_flex(*mem, arr, max_segs);
 	if (!mem)
 		return NULL;
+	mem->cnt = max_segs;
 
 	while (max_page_cnt) {
 		struct page *page;
@@ -3088,7 +3089,7 @@ static ssize_t mtf_test_write(struct file *file, const char __user *buf,
 	if (ret)
 		return ret;
 
-	test = kzalloc_flex(*test, buffer, BUFFER_SIZE);
+	test = kzalloc_flex(*test, buffer, 2 * BUFFER_SIZE);
 	if (!test)
 		return -ENOMEM;
 
@@ -3099,6 +3100,7 @@ static ssize_t mtf_test_write(struct file *file, const char __user *buf,
 	mmc_test_free_result(card);
 
 	test->card = card;
+	test->scratch = test->buffer + BUFFER_SIZE;
 
 #ifdef CONFIG_HIGHMEM
 	test->highmem = alloc_pages(GFP_KERNEL | __GFP_HIGHMEM, BUFFER_ORDER);

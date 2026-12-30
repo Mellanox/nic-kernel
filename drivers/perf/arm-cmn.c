@@ -406,7 +406,8 @@ struct arm_cmn_nodeid {
 
 static int arm_cmn_xyidbits(const struct arm_cmn *cmn)
 {
-	return fls((cmn->mesh_x - 1) | (cmn->mesh_y - 1));
+	/* Node IDs never use fewer than 2 bits per XP coordinate */
+	return fls((cmn->mesh_x - 1) | (cmn->mesh_y - 1) | 2);
 }
 
 static struct arm_cmn_nodeid arm_cmn_nid(const struct arm_cmn_node *dn)
@@ -2408,7 +2409,7 @@ static int arm_cmn_init_dtcs(struct arm_cmn *cmn)
 	struct arm_cmn_node *dn, *xp;
 	int dtc_idx = 0;
 
-	cmn->dtc = devm_kcalloc(cmn->dev, cmn->num_dtcs, sizeof(cmn->dtc[0]), GFP_KERNEL);
+	cmn->dtc = devm_kzalloc_objs(cmn->dev, cmn->dtc[0], cmn->num_dtcs);
 	if (!cmn->dtc)
 		return -ENOMEM;
 
@@ -2602,8 +2603,7 @@ static int arm_cmn_discover(struct arm_cmn *cmn, unsigned int rgn_offset)
 	 * by creating one of each internally. For a (very) safe initial upper
 	 * bound, account for double the number of non-XP nodes.
 	 */
-	dn = devm_kcalloc(cmn->dev, cmn->num_dns * 2 - cmn->num_xps,
-			  sizeof(*dn), GFP_KERNEL);
+	dn = devm_kzalloc_objs(cmn->dev, *dn, cmn->num_dns * 2 - cmn->num_xps);
 	if (!dn)
 		return -ENOMEM;
 
@@ -2611,7 +2611,7 @@ static int arm_cmn_discover(struct arm_cmn *cmn, unsigned int rgn_offset)
 	i = cmn->num_xps;
 	if (cmn->multi_dtm)
 		i += cmn->num_xps + 1;
-	dtm = devm_kcalloc(cmn->dev, i, sizeof(*dtm), GFP_KERNEL);
+	dtm = devm_kzalloc_objs(cmn->dev, *dtm, i);
 	if (!dtm)
 		return -ENOMEM;
 
@@ -2774,6 +2774,11 @@ static int arm_cmn_discover(struct arm_cmn *cmn, unsigned int rgn_offset)
 		}
 	}
 
+	if (cmn->num_dtcs == 0) {
+		dev_err(cmn->dev, "No DTCs found! Has firmware failed to program device isolation registers?\n");
+		return -ENODEV;
+	}
+
 	/* Correct for any nodes we added or skipped */
 	cmn->num_dns = dn - cmn->dns;
 
@@ -2782,6 +2787,9 @@ static int arm_cmn_discover(struct arm_cmn *cmn, unsigned int rgn_offset)
 	dn = devm_krealloc(cmn->dev, cmn->dns, sz, GFP_KERNEL);
 	if (dn)
 		cmn->dns = dn;
+
+	/* Zero the sentinel to terminate node iteration */
+	memset(&cmn->dns[cmn->num_dns], 0, sizeof(*cmn->dns));
 
 	sz = (void *)dtm - (void *)cmn->dtms;
 	dtm = devm_krealloc(cmn->dev, cmn->dtms, sz, GFP_KERNEL);
@@ -2837,7 +2845,7 @@ static int arm_cmn_probe(struct platform_device *pdev)
 	static atomic_t id;
 	int err, rootnode, this_id;
 
-	cmn = devm_kzalloc(&pdev->dev, sizeof(*cmn), GFP_KERNEL);
+	cmn = devm_kzalloc_obj(&pdev->dev, *cmn);
 	if (!cmn)
 		return -ENOMEM;
 

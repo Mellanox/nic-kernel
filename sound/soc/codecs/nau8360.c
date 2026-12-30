@@ -1918,7 +1918,8 @@ static int nau8360_reg_read(void *context, unsigned int reg, unsigned int *value
 
 static const struct regmap_config nau8360_regmap_config = {
 	.reg_bits = NAU8360_REG_ADDR_LEN,
-	.val_bits = NAU8360_REG_DATA_LEN,
+	/* Codec registers are 16 bits wide, DSP registers are 32 bits wide */
+	.val_bits = 32,
 
 	.max_register = NAU8360_REG_MAX,
 	.readable_reg = nau8360_readable_reg,
@@ -2227,7 +2228,7 @@ static int nau8360_i2c_probe(struct i2c_client *i2c)
 	int num_total_regs;
 	int ret, value;
 
-	nau8360 = devm_kzalloc(dev, sizeof(*nau8360), GFP_KERNEL);
+	nau8360 = devm_kzalloc_obj(dev, *nau8360);
 	if (!nau8360)
 		return -ENOMEM;
 

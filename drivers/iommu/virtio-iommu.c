@@ -1044,6 +1044,12 @@ static struct iommu_device *viommu_probe_device(struct device *dev)
 			goto err_free_dev;
 	}
 
+	if (!device_link_add(dev, viommu->dev, DL_FLAG_AUTOREMOVE_SUPPLIER)) {
+		dev_dbg(dev, "could not add device link\n");
+		ret = -ENODEV;
+		goto err_free_dev;
+	}
+
 	return &viommu->iommu;
 
 err_free_dev:
@@ -1130,8 +1136,7 @@ static int viommu_fill_evtq(struct viommu_dev *viommu)
 	struct virtqueue *vq = viommu->vqs[VIOMMU_EVENT_VQ];
 	size_t nr_evts = vq->num_free;
 
-	viommu->evts = evts = devm_kmalloc_array(viommu->dev, nr_evts,
-						 sizeof(*evts), GFP_KERNEL);
+	viommu->evts = evts = devm_kmalloc_objs(viommu->dev, *evts, nr_evts);
 	if (!evts)
 		return -ENOMEM;
 
@@ -1158,7 +1163,7 @@ static int viommu_probe(struct virtio_device *vdev)
 	    !virtio_has_feature(vdev, VIRTIO_IOMMU_F_MAP_UNMAP))
 		return -ENODEV;
 
-	viommu = devm_kzalloc(dev, sizeof(*viommu), GFP_KERNEL);
+	viommu = devm_kzalloc_obj(dev, *viommu);
 	if (!viommu)
 		return -ENOMEM;
 
@@ -1227,12 +1232,12 @@ static int viommu_probe(struct virtio_device *vdev)
 	/* Populate the event queue with buffers */
 	ret = viommu_fill_evtq(viommu);
 	if (ret)
-		goto err_free_vqs;
+		goto err_reset_vdev;
 
 	ret = iommu_device_sysfs_add(&viommu->iommu, dev, NULL, "%s",
 				     virtio_bus_name(vdev));
 	if (ret)
-		goto err_free_vqs;
+		goto err_reset_vdev;
 
 	vdev->priv = viommu;
 
@@ -1244,6 +1249,8 @@ static int viommu_probe(struct virtio_device *vdev)
 
 	return 0;
 
+err_reset_vdev:
+	virtio_reset_device(vdev);
 err_free_vqs:
 	vdev->config->del_vqs(vdev);
 
@@ -1254,8 +1261,8 @@ static void viommu_remove(struct virtio_device *vdev)
 {
 	struct viommu_dev *viommu = vdev->priv;
 
-	iommu_device_sysfs_remove(&viommu->iommu);
 	iommu_device_unregister(&viommu->iommu);
+	iommu_device_sysfs_remove(&viommu->iommu);
 
 	/* Stop all virtqueues */
 	virtio_reset_device(vdev);
@@ -1285,7 +1292,10 @@ static struct virtio_device_id id_table[] = {
 MODULE_DEVICE_TABLE(virtio, id_table);
 
 static struct virtio_driver virtio_iommu_drv = {
-	.driver.name		= KBUILD_MODNAME,
+	.driver		= {
+		.name		= KBUILD_MODNAME,
+		.suppress_bind_attrs     = true,
+	},
 	.id_table		= id_table,
 	.feature_table		= features,
 	.feature_table_size	= ARRAY_SIZE(features),

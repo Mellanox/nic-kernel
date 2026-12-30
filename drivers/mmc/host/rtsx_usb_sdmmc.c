@@ -879,10 +879,12 @@ static void sdmmc_request(struct mmc_host *mmc, struct mmc_request *mrq)
 finish_detect_card:
 	if (cmd->error) {
 		/*
-		 * detect card when fail to update card existence state and
-		 * speed up card removal when retry
+		 * SD 1.x cards can time out on SEND_IF_COND. Leave card
+		 * detection enabled for the legacy initialization sequence.
+		 * MMC SEND_EXT_CSD shares the opcode but carries data.
 		 */
-		if (!mmc->card && cmd->error == -ETIMEDOUT)
+		if (!mmc->card && cmd->error == -ETIMEDOUT &&
+		    (cmd->opcode != SD_SEND_IF_COND || data))
 			WRITE_ONCE(host->suppress_cd, true);
 		sdmmc_get_cd(mmc);
 		dev_dbg(sdmmc_dev(host), "cmd->error = %d\n", cmd->error);
@@ -1415,11 +1417,12 @@ static int rtsx_usb_sdmmc_drv_probe(struct platform_device *pdev)
 	host->led.default_trigger = mmc_hostname(mmc);
 	host->led.brightness_set = rtsx_usb_led_control;
 
+	INIT_WORK(&host->led_work, rtsx_usb_update_led);
+
 	err = led_classdev_register(mmc_dev(mmc), &host->led);
 	if (err)
 		dev_err(&(pdev->dev),
 				"Failed to register LED device: %d\n", err);
-	INIT_WORK(&host->led_work, rtsx_usb_update_led);
 
 #endif
 	ret = mmc_add_host(mmc);

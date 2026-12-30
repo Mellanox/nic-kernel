@@ -12,7 +12,6 @@
 #include <linux/err.h>
 #include <linux/gpio/driver.h>
 #include <linux/hid.h>
-#include <linux/hidraw.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include "hid-ids.h"
@@ -329,7 +328,7 @@ static int mcp2200_probe(struct hid_device *hdev, const struct hid_device_id *id
 	int ret;
 	struct mcp2200 *mcp;
 
-	mcp = devm_kzalloc(&hdev->dev, sizeof(*mcp), GFP_KERNEL);
+	mcp = devm_kzalloc_obj(&hdev->dev, *mcp);
 	if (!mcp)
 		return -ENOMEM;
 

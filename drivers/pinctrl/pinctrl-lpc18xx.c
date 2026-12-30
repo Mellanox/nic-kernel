@@ -1,11 +1,8 @@
+// SPDX-License-Identifier: GPL-2.0-only
 /*
  * Pinctrl driver for NXP LPC18xx/LPC43xx System Control Unit (SCU)
  *
  * Copyright (C) 2015 Joachim Eastwood <manabian@gmail.com>
- *
- * This file is licensed under the terms of the GNU General Public
- * License version 2. This program is licensed "as is" without any
- * warranty of any kind, whether express or implied.
  */
 
 #include <linux/bitops.h>
@@ -1327,7 +1324,7 @@ static int lpc18xx_scu_probe(struct platform_device *pdev)
 	struct lpc18xx_scu_data *scu;
 	int ret;
 
-	scu = devm_kzalloc(&pdev->dev, sizeof(*scu), GFP_KERNEL);
+	scu = devm_kzalloc_obj(&pdev->dev, *scu);
 	if (!scu)
 		return -ENOMEM;
 

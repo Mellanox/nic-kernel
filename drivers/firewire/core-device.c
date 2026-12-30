@@ -797,12 +797,12 @@ static int read_config_rom(struct fw_device *device, int generation)
 
 	device->max_speed = speed;
 
-	old_rom = device->config_rom;
 	new_rom = kmemdup(rom, length * 4, GFP_KERNEL);
 	if (new_rom == NULL)
 		return -ENOMEM;
 
 	scoped_guard(rwsem_write, &fw_device_rwsem) {
+		old_rom = device->config_rom;
 		device->config_rom = new_rom;
 		device->config_rom_length = length;
 	}
@@ -1439,10 +1439,10 @@ void fw_node_event(struct fw_card *card, struct fw_node *node, int event)
 	}
 }
 
-#ifdef CONFIG_FIREWIRE_KUNIT_DEVICE_ATTRIBUTE_TEST
+#if IS_REACHABLE(CONFIG_FIREWIRE_KUNIT_DEVICE_ATTRIBUTE_TEST)
 #include "device-attribute-test.c"
 #endif
 
-#ifdef CONFIG_FIREWIRE_KUNIT_CONFIG_ROM_PARSER_AND_GENERATOR_TEST
+#if IS_REACHABLE(CONFIG_FIREWIRE_KUNIT_CONFIG_ROM_PARSER_AND_GENERATOR_TEST)
 #include "config-rom-parser-test.c"
 #endif

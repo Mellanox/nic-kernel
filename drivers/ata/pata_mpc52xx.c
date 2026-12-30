@@ -1,6 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-only
 /*
- * drivers/ata/pata_mpc52xx.c
- *
  * libata driver for the Freescale MPC52xx on-chip IDE interface
  *
  * Copyright (C) 2006 Sylvain Munaut <tnt@246tNt.com>
@@ -8,10 +7,6 @@
  *
  * UDMA support based on patches by Freescale (Bernard Kuhn, John Rigby),
  * Domen Puncer and Tim Yamin.
- *
- * This file is licensed under the terms of the GNU General Public License
- * version 2. This program is licensed "as is" without any warranty of any
- * kind, whether express or implied.
  */
 
 #include <linux/kernel.h>
@@ -737,7 +732,7 @@ static int mpc52xx_ata_probe(struct platform_device *op)
 	}
 
 	/* Prepare our private structure */
-	priv = devm_kzalloc(&op->dev, sizeof(*priv), GFP_KERNEL);
+	priv = devm_kzalloc_obj(&op->dev, *priv);
 	if (!priv) {
 		rv = -ENOMEM;
 		goto err1;
