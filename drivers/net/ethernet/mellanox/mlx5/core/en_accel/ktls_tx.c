@@ -230,6 +230,11 @@ static void mlx5e_tls_priv_tx_cleanup(struct mlx5e_ktls_offload_context_tx *priv
 		kfree(priv_tx);
 		return;
 	}
+	if (!async) {
+		mlx5_core_destroy_tis(priv_tx->mdev, priv_tx->tisn);
+		kfree(priv_tx);
+		return;
+	}
 	async->priv_tx = priv_tx;
 	mlx5e_ktls_destroy_tis_cb(priv_tx->mdev, priv_tx->tisn,
 				  async->async_ctx,
@@ -245,16 +250,16 @@ static void mlx5e_tls_priv_tx_list_cleanup(struct mlx5_core_dev *mdev,
 	int i;
 
 	bulk_async = mlx5e_bulk_async_init(mdev, size);
-	if (!bulk_async)
-		return;
 
 	i = 0;
 	list_for_each_entry_safe(obj, n, list, list_node) {
-		mlx5e_tls_priv_tx_cleanup(obj, &bulk_async->arr[i]);
+		mlx5e_tls_priv_tx_cleanup(obj, bulk_async ?
+					  &bulk_async->arr[i] : NULL);
 		i++;
 	}
 
-	mlx5e_bulk_async_cleanup(bulk_async);
+	if (bulk_async)
+		mlx5e_bulk_async_cleanup(bulk_async);
 }
 
 /* Recycling pool API */
@@ -660,7 +665,7 @@ tx_sync_info_get(struct mlx5e_ktls_offload_context_tx *priv_tx,
 	while (remaining > 0) {
 		skb_frag_t *frag = &record->frags[i];
 
-		page_ref_inc(skb_frag_page(frag));
+		get_page(skb_frag_page(frag));
 		remaining -= skb_frag_size(frag);
 		info->frags[i++] = *frag;
 	}
@@ -763,7 +768,7 @@ void mlx5e_ktls_tx_handle_resync_dump_comp(struct mlx5e_txqsq *sq,
 	stats = sq->stats;
 
 	mlx5e_tx_dma_unmap(sq->pdev, dma);
-	page_ref_dec(wi->resync_dump_frag_page);
+	put_page(wi->resync_dump_frag_page);
 	stats->tls_dump_packets++;
 	stats->tls_dump_bytes += wi->num_bytes;
 }
@@ -801,7 +806,8 @@ mlx5e_ktls_tx_handle_ooo(struct mlx5e_ktls_offload_context_tx *priv_tx,
 			fsz = min_t(unsigned int, sq->hw_mtu, orig_fsz - frag_offset);
 			skb_frag_size_set(f, fsz);
 			if (tx_post_resync_dump(sq, f, priv_tx->tisn)) {
-				page_ref_add(skb_frag_page(f), n - 1);
+				folio_ref_add(page_folio(skb_frag_page(f)),
+					      n - 1);
 				goto err_out;
 			}
 
@@ -809,19 +815,19 @@ mlx5e_ktls_tx_handle_ooo(struct mlx5e_ktls_offload_context_tx *priv_tx,
 			frag_offset += fsz;
 		} while (frag_offset < orig_fsz);
 
-		page_ref_add(skb_frag_page(f), n - 1);
+		folio_ref_add(page_folio(skb_frag_page(f)), n - 1);
 	}
 
 	return MLX5E_KTLS_SYNC_DONE;
 
 err_out:
 	for (; i < info.nr_frags; i++)
-		/* The page_ref_dec() here undoes the page ref obtained in tx_sync_info_get().
-		 * Page refs obtained for the DUMP WQEs above (by page_ref_add) will be
+		/* put_page() here undoes the ref taken in tx_sync_info_get().
+		 * Refs taken for the DUMP WQEs above (by folio_ref_add) will be
 		 * released only upon their completions (or in mlx5e_free_txqsq_descs,
 		 * if channel closes).
 		 */
-		page_ref_dec(skb_frag_page(&info.frags[i]));
+		put_page(skb_frag_page(&info.frags[i]));
 
 	return MLX5E_KTLS_SYNC_FAIL;
 }

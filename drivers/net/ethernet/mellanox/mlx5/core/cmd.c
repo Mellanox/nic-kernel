@@ -1278,7 +1278,7 @@ static int mlx5_cmd_invoke(struct mlx5_core_dev *dev, struct mlx5_cmd_msg *in,
 		/* there's no reason to wait and block the whole kernel if FW
 		 * isn't currently responding to all slots, fail immediately
 		 */
-		return -EAGAIN;
+		return -EBUSY;
 	}
 
 	ent = cmd_alloc_ent(cmd, in, out, uout, uout_size,

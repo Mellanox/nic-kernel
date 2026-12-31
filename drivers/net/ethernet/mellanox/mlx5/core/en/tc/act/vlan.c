@@ -44,7 +44,7 @@ parse_tc_vlan_action(struct mlx5e_priv *priv,
 		return -EOPNOTSUPP;
 	}
 
-	if (!mlx5_eswitch_vlan_actions_supported(priv->mdev, vlan_idx)) {
+	if (!mlx5_eswitch_vlan_actions_supported(priv->mdev, vlan_idx + 1)) {
 		NL_SET_ERR_MSG_MOD(extack, "firmware vlan actions is not supported");
 		return -EOPNOTSUPP;
 	}

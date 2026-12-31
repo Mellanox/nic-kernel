@@ -117,10 +117,17 @@ bool mlx5e_psp_offload_handle_rx_skb(struct net_device *netdev, struct sk_buff *
 				     struct mlx5_cqe64 *cqe)
 {
 	struct mlx5e_priv *priv = netdev_priv(netdev);
-	u16 dev_id = priv->psp->psd->id;
 	bool strip_icv = true;
 	u8 generation = 0;
+	u16 dev_id;
 
+	/* The marker can be set by steering rules which are not PSP ones
+	 * (e.g., created by userspace), the netdev might have no PSP state.
+	 */
+	if (unlikely(!priv->psp))
+		return false;
+
+	dev_id = priv->psp->psd->id;
 	if (psp_dev_rcv(skb, dev_id, generation, strip_icv))
 		goto drop;
 

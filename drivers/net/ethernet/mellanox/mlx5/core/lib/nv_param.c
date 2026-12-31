@@ -687,7 +687,7 @@ static int mlx5_devlink_total_vfs_set(struct devlink *devlink, u32 id,
 				      struct netlink_ext_ack *extack)
 {
 	struct mlx5_core_dev *dev = devlink_priv(devlink);
-	u32 mnvda[MLX5_ST_SZ_DW(mnvda_reg)];
+	u32 mnvda[MLX5_ST_SZ_DW(mnvda_reg)] = {};
 	void *data;
 	int err;
 
@@ -737,7 +737,7 @@ static int mlx5_devlink_total_vfs_validate(struct devlink *devlink, u32 id,
 					   struct netlink_ext_ack *extack)
 {
 	struct mlx5_core_dev *dev = devlink_priv(devlink);
-	u32 cap[MLX5_ST_SZ_DW(mnvda_reg)];
+	u32 cap[MLX5_ST_SZ_DW(mnvda_reg)] = {};
 	void *data;
 	u16 max;
 	int err;
@@ -900,7 +900,9 @@ static const struct devlink_param mlx5_nv_param_devlink_params[] = {
 
 int mlx5_nv_param_register_dl_params(struct devlink *devlink)
 {
-	if (!mlx5_core_is_pf(devlink_priv(devlink)))
+	struct mlx5_core_dev *dev = devlink_priv(devlink);
+
+	if (!mlx5_core_is_pf(dev) || !MLX5_CAP_MCAM_REG(dev, mnvda))
 		return 0;
 
 	return devl_params_register(devlink, mlx5_nv_param_devlink_params,
@@ -909,7 +911,9 @@ int mlx5_nv_param_register_dl_params(struct devlink *devlink)
 
 void mlx5_nv_param_unregister_dl_params(struct devlink *devlink)
 {
-	if (!mlx5_core_is_pf(devlink_priv(devlink)))
+	struct mlx5_core_dev *dev = devlink_priv(devlink);
+
+	if (!mlx5_core_is_pf(dev) || !MLX5_CAP_MCAM_REG(dev, mnvda))
 		return;
 
 	devl_params_unregister(devlink, mlx5_nv_param_devlink_params,

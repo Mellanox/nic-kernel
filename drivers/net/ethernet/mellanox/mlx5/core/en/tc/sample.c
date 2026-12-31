@@ -233,29 +233,22 @@ static struct mlx5_modify_hdr *
 sample_modify_hdr_get(struct mlx5_core_dev *mdev, u32 obj_id,
 		      struct mlx5e_tc_mod_hdr_acts *mod_acts)
 {
+	int num_actions = mod_acts->num_actions;
 	struct mlx5_modify_hdr *modify_hdr;
 	int err;
 
 	err = mlx5e_tc_match_to_reg_set(mdev, mod_acts, MLX5_FLOW_NAMESPACE_FDB,
 					MAPPED_OBJ_TO_REG, obj_id);
 	if (err)
-		goto err_set_regc0;
+		return ERR_PTR(err);
 
 	modify_hdr = mlx5_modify_header_alloc(mdev, MLX5_FLOW_NAMESPACE_FDB,
 					      mod_acts->num_actions,
 					      mod_acts->actions);
-	if (IS_ERR(modify_hdr)) {
-		err = PTR_ERR(modify_hdr);
-		goto err_modify_hdr;
-	}
+	/* Keep the actions of the flow, it may be offloaded again. */
+	mod_acts->num_actions = num_actions;
 
-	mlx5e_mod_hdr_dealloc(mod_acts);
 	return modify_hdr;
-
-err_modify_hdr:
-	mlx5e_mod_hdr_dealloc(mod_acts);
-err_set_regc0:
-	return ERR_PTR(err);
 }
 
 static struct mlx5e_sample_restore *
@@ -476,6 +469,7 @@ mlx5e_tc_sample_offload(struct mlx5e_tc_psample *tc_psample,
 	struct mlx5_esw_flow_attr *esw_attr = attr->esw_attr;
 	struct mlx5_esw_flow_attr *pre_esw_attr;
 	struct mlx5_mapped_obj restore_obj = {};
+	struct mlx5e_tc_mod_hdr_acts obj_acts = {};
 	struct mlx5e_tc_mod_hdr_acts *mod_acts;
 	struct mlx5e_sample_flow *sample_flow;
 	struct mlx5e_sample_attr *sample_attr;
@@ -530,9 +524,15 @@ mlx5e_tc_sample_offload(struct mlx5e_tc_psample *tc_psample,
 		goto err_obj_id;
 	sample_attr->restore_obj_id = obj_id;
 
-	/* Create sample restore context. */
-	mod_acts = &attr->parse_attr->mod_hdr_acts;
+	/* Create sample restore context. Without multi table support, the
+	 * post rule does the header rewrite of the flow.
+	 */
+	if (mlx5e_tc_act_sample_is_multi_table(esw->dev, attr))
+		mod_acts = &attr->parse_attr->mod_hdr_acts;
+	else
+		mod_acts = &obj_acts;
 	sample_flow->restore = sample_restore_get(tc_psample, obj_id, mod_acts);
+	mlx5e_mod_hdr_dealloc(&obj_acts);
 	if (IS_ERR(sample_flow->restore)) {
 		err = PTR_ERR(sample_flow->restore);
 		goto err_sample_restore;
