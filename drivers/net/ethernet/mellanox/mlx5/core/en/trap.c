@@ -19,7 +19,7 @@ static int mlx5e_trap_napi_poll(struct napi_struct *napi, int budget)
 
 	work_done = mlx5e_poll_rx_cq(&rq->cq, budget);
 	busy |= work_done == budget;
-	busy |= rq->post_wqes(rq);
+	busy |= rq->post_wqes(rq, budget);
 
 	if (busy) {
 		work_done = budget;
