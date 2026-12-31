@@ -315,6 +315,12 @@ void mlx5e_ipsec_offload_handle_rx_skb(struct net_device *netdev,
 	struct sec_path *sp;
 	u32  sa_handle;
 
+	/* The marker can be set by steering rules which are not IPsec ones
+	 * (e.g., created by userspace), the netdev might have no IPsec state.
+	 */
+	if (unlikely(!ipsec))
+		return;
+
 	sa_handle = MLX5_IPSEC_METADATA_HANDLE(ipsec_meta_data);
 	sp = secpath_set(skb);
 	if (unlikely(!sp)) {
