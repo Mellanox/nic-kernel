@@ -72,7 +72,8 @@ static inline bool mlx5e_use_ptpsq(struct sk_buff *skb)
 {
 	struct flow_keys fk;
 
-	if (!(skb_shinfo(skb)->tx_flags & SKBTX_HW_TSTAMP))
+	if (!(skb_shinfo(skb)->tx_flags & SKBTX_HW_TSTAMP) ||
+	    skb_is_gso(skb))
 		return false;
 
 	if (!skb_flow_dissect_flow_keys(skb, &fk, 0))
