@@ -243,7 +243,8 @@ static int rdma_rw_init_mr_wrs_bvec(struct rdma_rw_ctx *ctx, struct ib_qp *qp,
 	ctx->reg[0].sgt.orig_nents = nents;
 
 	/* DMA map the scatterlist */
-	ret = ib_dma_map_sgtable_attrs(dev, &ctx->reg[0].sgt, dir, 0);
+	ret = ib_dma_map_sgtable_attrs(dev->dma_device, &ctx->reg[0].sgt,
+				       dir, 0);
 	if (ret)
 		goto out_free_sgl;
 
@@ -276,7 +277,8 @@ static int rdma_rw_init_mr_wrs_bvec(struct rdma_rw_ctx *ctx, struct ib_qp *qp,
 out_free_mrs:
 	while (--i >= 0)
 		ib_mr_pool_put(qp, &qp->rdma_mrs, ctx->reg[i].mr);
-	ib_dma_unmap_sgtable_attrs(dev, &ctx->reg[0].sgt, dir, 0);
+	ib_dma_unmap_sgtable_attrs(dev->dma_device, &ctx->reg[0].sgt,
+				   dir, 0);
 out_free_sgl:
 	kfree(ctx->reg[0].sgt.sgl);
 out_free_reg:
@@ -497,7 +499,7 @@ static int rdma_rw_init_iova_wrs_bvec(struct rdma_rw_ctx *ctx,
 	int ret;
 
 	/* Virtual DMA devices cannot support IOVA allocators */
-	if (ib_uses_virt_dma(dev))
+	if (ib_uses_virt_dma(dma_dev))
 		return -EOPNOTSUPP;
 
 	/* Try to allocate contiguous IOVA space */
@@ -582,7 +584,7 @@ int rdma_rw_ctx_init(struct rdma_rw_ctx *ctx, struct ib_qp *qp, u32 port_num,
 	};
 	int ret;
 
-	ret = ib_dma_map_sgtable_attrs(dev, &sgt, dir, 0);
+	ret = ib_dma_map_sgtable_attrs(dev->dma_device, &sgt, dir, 0);
 	if (ret)
 		return ret;
 	sg_cnt = sgt.nents;
@@ -636,7 +638,7 @@ out:
 	return ret;
 
 out_unmap_sg:
-	ib_dma_unmap_sgtable_attrs(dev, &sgt, dir, 0);
+	ib_dma_unmap_sgtable_attrs(dev->dma_device, &sgt, dir, 0);
 	return ret;
 }
 EXPORT_SYMBOL(rdma_rw_ctx_init);
@@ -759,12 +761,13 @@ int rdma_rw_ctx_signature_init(struct rdma_rw_ctx *ctx, struct ib_qp *qp,
 		return -EINVAL;
 	}
 
-	ret = ib_dma_map_sgtable_attrs(dev, &sgt, dir, 0);
+	ret = ib_dma_map_sgtable_attrs(dev->dma_device, &sgt, dir, 0);
 	if (ret)
 		return ret;
 
 	if (prot_sg_cnt) {
-		ret = ib_dma_map_sgtable_attrs(dev, &prot_sgt, dir, 0);
+		ret = ib_dma_map_sgtable_attrs(dev->dma_device, &prot_sgt,
+					       dir, 0);
 		if (ret)
 			goto out_unmap_sg;
 	}
@@ -831,9 +834,9 @@ out_free_ctx:
 	kfree(ctx->reg);
 out_unmap_prot_sg:
 	if (prot_sgt.nents)
-		ib_dma_unmap_sgtable_attrs(dev, &prot_sgt, dir, 0);
+		ib_dma_unmap_sgtable_attrs(dev->dma_device, &prot_sgt, dir, 0);
 out_unmap_sg:
-	ib_dma_unmap_sgtable_attrs(dev, &sgt, dir, 0);
+	ib_dma_unmap_sgtable_attrs(dev->dma_device, &sgt, dir, 0);
 	return ret;
 }
 EXPORT_SYMBOL(rdma_rw_ctx_signature_init);
@@ -1007,7 +1010,8 @@ void rdma_rw_ctx_destroy_bvec(struct rdma_rw_ctx *ctx, struct ib_qp *qp,
 	case RDMA_RW_MR:
 		for (i = 0; i < ctx->nr_ops; i++)
 			ib_mr_pool_put(qp, &qp->rdma_mrs, ctx->reg[i].mr);
-		ib_dma_unmap_sgtable_attrs(dev, &ctx->reg[0].sgt, dir, 0);
+		ib_dma_unmap_sgtable_attrs(dev->dma_device, &ctx->reg[0].sgt,
+					   dir, 0);
 		kfree(ctx->reg[0].sgt.sgl);
 		kfree(ctx->reg);
 		break;

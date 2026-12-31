@@ -2433,10 +2433,19 @@ err_alloc_fte:
 	return ERR_PTR(err);
 }
 
-static bool fwd_next_prio_supported(struct mlx5_flow_table *ft)
+static bool fwd_next_prio_supported(struct mlx5_flow_table *ft, u32 action)
 {
-	return ((ft->type == FS_FT_NIC_RX) &&
-		(MLX5_CAP_FLOWTABLE(get_dev(&ft->node), nic_rx_multi_path_tirs)));
+	struct mlx5_core_dev *dev = get_dev(&ft->node);
+
+	switch (ft->type) {
+	case FS_FT_NIC_RX:
+		return MLX5_CAP_FLOWTABLE(dev, nic_rx_multi_path_tirs);
+	case FS_FT_RDMA_RX:
+	case FS_FT_RDMA_TX:
+		return !(action & MLX5_FLOW_CONTEXT_ACTION_FWD_NEXT_NS);
+	default:
+		return false;
+	}
 }
 
 struct mlx5_flow_handle *
@@ -2460,7 +2469,7 @@ mlx5_add_flow_rules(struct mlx5_flow_table *ft,
 	if (!is_fwd_next_action(sw_action))
 		return _mlx5_add_flow_rules(ft, spec, flow_act, dest, num_dest);
 
-	if (!fwd_next_prio_supported(ft))
+	if (!fwd_next_prio_supported(ft, sw_action))
 		return ERR_PTR(-EOPNOTSUPP);
 
 	mutex_lock(&root->chain_lock);

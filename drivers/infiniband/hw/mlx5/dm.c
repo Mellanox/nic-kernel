@@ -292,7 +292,7 @@ static struct ib_dm *handle_alloc_dm_memic(struct ib_ucontext *ctx,
 	int err;
 	u64 address;
 
-	if (!dm_db || !MLX5_CAP_DEV_MEM(dm_db->mdev, memic))
+	if (!dm_db->mdev)
 		return ERR_PTR(-EOPNOTSUPP);
 
 	dm = kzalloc_obj(*dm);
@@ -392,6 +392,9 @@ static struct ib_dm *handle_alloc_dm_sw_icm(struct ib_ucontext *ctx,
 		return ERR_PTR(-EOPNOTSUPP);
 	}
 
+	if (!attr->length || attr->length > BIT_ULL(BITS_PER_LONG - 1))
+		return ERR_PTR(-EINVAL);
+
 	dm = kzalloc_obj(*dm);
 	if (!dm)
 		return ERR_PTR(-ENOMEM);
@@ -486,8 +489,10 @@ static int mlx5_dm_icm_dealloc(struct mlx5_ib_ucontext *ctx,
 
 	err = mlx5_dm_sw_icm_dealloc(mdev, type, dm->base.size, ctx->devx_uid,
 				     dm->base.dev_addr, dm->obj_id);
-	if (!err)
-		kfree(dm);
+	if (err)
+		return err;
+
+	kfree(dm);
 	return 0;
 }
 

@@ -151,6 +151,9 @@ static struct ipoib_mcast *ipoib_mcast_alloc(struct net_device *dev)
 	INIT_LIST_HEAD(&mcast->list);
 	INIT_LIST_HEAD(&mcast->neigh_list);
 	skb_queue_head_init(&mcast->pkt_queue);
+	/* Pre-complete so removal can wait unconditionally before any join. */
+	init_completion(&mcast->done);
+	complete(&mcast->done);
 
 	return mcast;
 }
@@ -441,16 +444,17 @@ out:
 	spin_lock_irq(&priv->lock);
 out_locked:
 	/*
-	 * Make sure to set mcast->mc before we clear the busy flag to avoid
-	 * racing with code that checks for BUSY before checking mcast->mc
+	 * Update mcast->mc, clear BUSY, and signal done under priv->lock so
+	 * removal cannot free mcast and retries cannot reinit mcast->done
+	 * while complete() is still running.
 	 */
 	if (status)
 		mcast->mc = NULL;
 	else
 		mcast->mc = multicast;
 	clear_bit(IPOIB_MCAST_FLAG_BUSY, &mcast->flags);
-	spin_unlock_irq(&priv->lock);
 	complete(&mcast->done);
+	spin_unlock_irq(&priv->lock);
 
 	return status;
 }
@@ -472,7 +476,7 @@ static int ipoib_mcast_join(struct net_device *dev, struct ipoib_mcast *mcast)
 	    !ipoib_mcast_allowed(priv))
 		return -EINVAL;
 
-	init_completion(&mcast->done);
+	reinit_completion(&mcast->done);
 	set_bit(IPOIB_MCAST_FLAG_BUSY, &mcast->flags);
 
 	ipoib_dbg_mcast(priv, "joining MGID %pI6\n", mcast->mcmember.mgid.raw);
@@ -726,12 +730,11 @@ void ipoib_mcast_remove_list(struct list_head *remove_list)
 	struct ipoib_mcast *mcast, *tmcast;
 
 	/*
-	 * make sure the in-flight joins have finished before we attempt
-	 * to leave
+	 * Make sure any in-flight join has completed before we attempt
+	 * to leave or free the multicast entry.
 	 */
 	list_for_each_entry_safe(mcast, tmcast, remove_list, list)
-		if (test_bit(IPOIB_MCAST_FLAG_BUSY, &mcast->flags))
-			wait_for_completion(&mcast->done);
+		wait_for_completion(&mcast->done);
 
 	list_for_each_entry_safe(mcast, tmcast, remove_list, list) {
 		ipoib_mcast_leave(mcast->dev, mcast);

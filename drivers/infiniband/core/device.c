@@ -1155,19 +1155,21 @@ int rdma_compatdev_set(u8 enable)
 	return ret;
 }
 
-static void rdma_dev_exit_net(struct net *net)
+static void rdma_dev_cleanup_net(struct net *net)
 {
 	struct rdma_dev_net *rnet = rdma_net_to_dev_net(net);
 	struct ib_device *dev;
 	unsigned long index;
 	int ret;
 
+	if (net_eq(net, &init_net))
+		return;
+
 	down_write(&rdma_nets_rwsem);
 	/*
 	 * Prevent the ID from being re-used and hide the id from xa_for_each.
 	 */
-	ret = xa_err(xa_store(&rdma_nets, rnet->id, NULL, GFP_KERNEL));
-	WARN_ON(ret);
+	WARN_ON(!xa_erase(&rdma_nets, rnet->id));
 	up_write(&rdma_nets_rwsem);
 
 	down_read(&devices_rwsem);
@@ -1199,9 +1201,14 @@ static void rdma_dev_exit_net(struct net *net)
 		down_read(&devices_rwsem);
 	}
 	up_read(&devices_rwsem);
+}
 
+static void rdma_dev_exit_net(struct net *net)
+{
+	struct rdma_dev_net *rnet = rdma_net_to_dev_net(net);
+
+	rdma_dev_cleanup_net(net);
 	rdma_nl_net_exit(rnet);
-	xa_erase(&rdma_nets, rnet->id);
 }
 
 static __net_init int rdma_dev_init_net(struct net *net)
@@ -1554,15 +1561,26 @@ EXPORT_SYMBOL(ib_register_device);
 /* Callers must hold a get on the device. */
 static void __ib_unregister_device(struct ib_device *ib_dev)
 {
-	struct ib_device *sub, *tmp;
+	struct ib_device *sub;
 
+	/*
+	 * Don't hold subdev_lock across del_sub_dev(): unregistering the
+	 * sub device waits for its refcount, and a concurrent
+	 * ib_del_sub_device_and_put() holds a reference while it waits for
+	 * subdev_lock. Whoever unlinks the sub device first owns its
+	 * deletion.
+	 */
 	mutex_lock(&ib_dev->subdev_lock);
-	list_for_each_entry_safe_reverse(sub, tmp,
-					 &ib_dev->subdev_list_head,
-					 subdev_list) {
-		list_del(&sub->subdev_list);
+	while (!list_empty(&ib_dev->subdev_list_head)) {
+		sub = list_last_entry(&ib_dev->subdev_list_head,
+				      struct ib_device, subdev_list);
+		list_del_init(&sub->subdev_list);
+		mutex_unlock(&ib_dev->subdev_lock);
+
 		ib_dev->ops.del_sub_dev(sub);
 		ib_device_put(ib_dev);
+
+		mutex_lock(&ib_dev->subdev_lock);
 	}
 	mutex_unlock(&ib_dev->subdev_lock);
 
@@ -3094,7 +3112,13 @@ int ib_del_sub_device_and_put(struct ib_device *sub)
 	}
 
 	mutex_lock(&parent->subdev_lock);
-	list_del(&sub->subdev_list);
+	if (list_empty(&sub->subdev_list)) {
+		/* Not on the list: being removed already, or not added yet */
+		mutex_unlock(&parent->subdev_lock);
+		ib_device_put(sub);
+		return -ENODEV;
+	}
+	list_del_init(&sub->subdev_list);
 	mutex_unlock(&parent->subdev_lock);
 
 	ib_device_put(sub);
@@ -3105,7 +3129,7 @@ int ib_del_sub_device_and_put(struct ib_device *sub)
 }
 
 #ifdef CONFIG_INFINIBAND_VIRT_DMA
-int ib_dma_virt_map_sg(struct ib_device *dev, struct scatterlist *sg, int nents)
+int ib_dma_virt_map_sg(struct scatterlist *sg, int nents)
 {
 	struct scatterlist *s;
 	int i;

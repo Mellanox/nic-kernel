@@ -146,26 +146,34 @@ static int macsec_event(struct notifier_block *nb, unsigned long event, void *da
 	return NOTIFY_OK;
 }
 
+static bool mlx5r_macsec_supported(struct mlx5_ib_dev *dev)
+{
+	return !mlx5r_sd_active(dev) &&
+	       mlx5_is_macsec_roce_capable(mlx5r_primary_mdev(dev));
+}
+
 void mlx5r_macsec_event_register(struct mlx5_ib_dev *dev)
 {
-	if (!mlx5_is_macsec_roce_supported(dev->mdev)) {
-		mlx5_ib_dbg(dev, "RoCE MACsec not supported due to capabilities\n");
+	if (!mlx5r_macsec_supported(dev)) {
+		mlx5_ib_dbg(dev, "RoCE MACsec not supported\n");
 		return;
 	}
 
 	dev->macsec.blocking_events_nb.notifier_call = macsec_event;
-	blocking_notifier_chain_register(&dev->mdev->macsec_nh,
+	blocking_notifier_chain_register(&mlx5r_primary_mdev(dev)->macsec_nh,
 					 &dev->macsec.blocking_events_nb);
 }
 
 void mlx5r_macsec_event_unregister(struct mlx5_ib_dev *dev)
 {
-	if (!mlx5_is_macsec_roce_supported(dev->mdev)) {
-		mlx5_ib_dbg(dev, "RoCE MACsec not supported due to capabilities\n");
+	struct mlx5_core_dev *mdev = mlx5r_primary_mdev(dev);
+
+	if (!mlx5r_macsec_supported(dev)) {
+		mlx5_ib_dbg(dev, "RoCE MACsec not supported\n");
 		return;
 	}
 
-	blocking_notifier_chain_unregister(&dev->mdev->macsec_nh,
+	blocking_notifier_chain_unregister(&mdev->macsec_nh,
 					   &dev->macsec.blocking_events_nb);
 }
 
@@ -173,12 +181,13 @@ int mlx5r_macsec_init_gids_and_devlist(struct mlx5_ib_dev *dev)
 {
 	int i, j, max_gids;
 
-	if (!mlx5_is_macsec_roce_supported(dev->mdev)) {
-		mlx5_ib_dbg(dev, "RoCE MACsec not supported due to capabilities\n");
+	if (!mlx5r_macsec_supported(dev)) {
+		mlx5_ib_dbg(dev, "RoCE MACsec not supported\n");
 		return 0;
 	}
 
-	max_gids = MLX5_CAP_ROCE(dev->mdev, roce_address_table_size);
+	max_gids = MLX5_CAP_ROCE(mlx5r_primary_mdev(dev),
+				 roce_address_table_size);
 	for (i = 0; i < dev->num_ports; i++) {
 		dev->port[i].reserved_gids = kzalloc_objs(*dev->port[i].reserved_gids,
 							  max_gids);
@@ -205,8 +214,8 @@ void mlx5r_macsec_dealloc_gids(struct mlx5_ib_dev *dev)
 {
 	int i;
 
-	if (!mlx5_is_macsec_roce_supported(dev->mdev))
-		mlx5_ib_dbg(dev, "RoCE MACsec not supported due to capabilities\n");
+	if (!mlx5r_macsec_supported(dev))
+		return;
 
 	for (i = 0; i < dev->num_ports; i++)
 		kfree(dev->port[i].reserved_gids);
@@ -230,8 +239,8 @@ int mlx5r_add_gid_macsec_operations(const struct ib_gid_attr *attr)
 	if (attr->gid_type != IB_GID_TYPE_ROCE_UDP_ENCAP)
 		return 0;
 
-	if (!mlx5_is_macsec_roce_supported(dev->mdev)) {
-		mlx5_ib_dbg(dev, "RoCE MACsec not supported due to capabilities\n");
+	if (!mlx5r_macsec_supported(dev)) {
+		mlx5_ib_dbg(dev, "RoCE MACsec not supported\n");
 		return 0;
 	}
 
@@ -275,7 +284,8 @@ int mlx5r_add_gid_macsec_operations(const struct ib_gid_attr *attr)
 	rdma_gid2ip((struct sockaddr *)&addr, &attr->gid);
 	ret = mlx5_macsec_add_roce_rule(ndev, (struct sockaddr *)&addr, attr->index,
 					&macsec_device->tx_rules_list,
-					&macsec_device->rx_rules_list, dev->mdev->macsec_fs);
+					&macsec_device->rx_rules_list,
+					mlx5r_primary_mdev(dev)->macsec_fs);
 	if (ret && !IS_ERR(physical_gid))
 		goto rule_err;
 
@@ -309,8 +319,8 @@ void mlx5r_del_gid_macsec_operations(const struct ib_gid_attr *attr)
 	if (attr->gid_type != IB_GID_TYPE_ROCE_UDP_ENCAP)
 		return;
 
-	if (!mlx5_is_macsec_roce_supported(dev->mdev)) {
-		mlx5_ib_dbg(dev, "RoCE MACsec not supported due to capabilities\n");
+	if (!mlx5r_macsec_supported(dev)) {
+		mlx5_ib_dbg(dev, "RoCE MACsec not supported\n");
 		return;
 	}
 
@@ -336,7 +346,8 @@ void mlx5r_del_gid_macsec_operations(const struct ib_gid_attr *attr)
 	rcu_read_unlock();
 
 	mutex_lock(&dev->macsec.lock);
-	max_gids = MLX5_CAP_ROCE(dev->mdev, roce_address_table_size);
+	max_gids = MLX5_CAP_ROCE(mlx5r_primary_mdev(dev),
+				 roce_address_table_size);
 	for (i = 0; i < max_gids; i++) { /* Checking if macsec gid has ambiguous IP */
 		mgids = &dev->port[attr->port_num - 1].reserved_gids[i];
 		if (mgids->macsec_index == attr->index) {
@@ -353,7 +364,8 @@ void mlx5r_del_gid_macsec_operations(const struct ib_gid_attr *attr)
 		}
 	}
 	macsec_device = get_macsec_device(ndev, &dev->macsec.macsec_devices_list);
-	mlx5_macsec_del_roce_rule(attr->index, dev->mdev->macsec_fs,
+	mlx5_macsec_del_roce_rule(attr->index,
+				  mlx5r_primary_mdev(dev)->macsec_fs,
 				  &macsec_device->tx_rules_list, &macsec_device->rx_rules_list);
 	mlx5_macsec_del_roce_gid(macsec_device, attr->index);
 	cleanup_macsec_device(macsec_device);

@@ -48,6 +48,9 @@
 #define MLX5_IB_DEFAULT_UIDX 0xffffff
 #define MLX5_USER_ASSIGNED_UIDX_MASK __mlx5_mask(qpc, user_index)
 
+/* One core device for each NUMA node of a two-socket host */
+#define MLX5_IB_MAX_GVMIS 2
+
 static __always_inline unsigned long
 __mlx5_log_page_size_to_bitmap(unsigned int log_pgsz_bits,
 			       unsigned int pgsz_shift)
@@ -192,6 +195,7 @@ struct mlx5_ib_ucontext {
 	 */
 	struct mutex		db_page_mutex;
 	struct mlx5_bfreg_info	bfregi;
+	struct mlx5r_gvmi	*gvmi;
 	u8			cqe_version;
 	/* Transport Domain number */
 	u32			tdn;
@@ -211,6 +215,7 @@ struct mlx5_ib_pd {
 	struct ib_pd		ibpd;
 	u32			pdn;
 	u16			uid;
+	struct mlx5r_gvmi	*gvmi;
 };
 
 enum {
@@ -227,7 +232,6 @@ enum {
 #define MLX5_IB_FLOW_LEFTOVERS_PRIO	(MLX5_IB_FLOW_MCAST_PRIO + 1)
 
 #define MLX5_IB_NUM_FLOW_FT		(MLX5_IB_FLOW_LEFTOVERS_PRIO + 1)
-#define MLX5_IB_NUM_SNIFFER_FTS		2
 #define MLX5_IB_NUM_EGRESS_FTS		1
 #define MLX5_IB_NUM_FDB_FTS		MLX5_BY_PASS_NUM_REGULAR_PRIOS
 
@@ -238,12 +242,22 @@ struct mlx5_ib_anchor {
 	struct mlx5_flow_handle *rule_goto_table;
 	struct mlx5_flow_handle *rule_drop;
 	unsigned int rule_goto_table_ref;
+	struct mlx5_flow_table *sd_goto_ft[MLX5_IB_MAX_GVMIS];
+	u32 sd_alias_id[MLX5_IB_MAX_GVMIS];
 };
 
 struct mlx5_ib_flow_prio {
 	struct mlx5_flow_table		*flow_table;
 	struct mlx5_ib_anchor		anchor;
 	unsigned int			refcount;
+	struct mlx5r_gvmi		*gvmi;
+};
+
+struct mlx5r_sd_tir {
+	struct mlx5_core_dev *mdev;
+	u32 tdn;
+	u32 rqtn;
+	u32 tirn;
 };
 
 struct mlx5_ib_flow_handler {
@@ -254,6 +268,12 @@ struct mlx5_ib_flow_handler {
 	struct ib_counters		*ibcounters;
 	struct mlx5_ib_dev		*dev;
 	struct mlx5_ib_flow_matcher	*flow_matcher;
+	struct mlx5_flow_table		*sd_goto_alias_ft;
+	u32				sd_alias_id;
+	struct mlx5_flow_table		*sd_ft;
+	struct mlx5_flow_group		*sd_fg;
+	struct mlx5_flow_handle		*sd_rule;
+	struct mlx5r_sd_tir		*sd_tir;
 };
 
 struct mlx5_ib_flow_matcher {
@@ -300,15 +320,9 @@ enum mlx5_ib_optional_counter_type {
 
 struct mlx5_ib_flow_db {
 	struct mlx5_ib_flow_prio	prios[MLX5_IB_NUM_FLOW_FT];
-	struct mlx5_ib_flow_prio	egress_prios[MLX5_IB_NUM_FLOW_FT];
-	struct mlx5_ib_flow_prio	sniffer[MLX5_IB_NUM_SNIFFER_FTS];
+	struct mlx5_ib_flow_prio	sniffer_rx;
 	struct mlx5_ib_flow_prio	egress[MLX5_IB_NUM_EGRESS_FTS];
 	struct mlx5_ib_flow_prio	fdb[MLX5_IB_NUM_FDB_FTS];
-	struct mlx5_ib_flow_prio	rdma_rx[MLX5_IB_NUM_FLOW_FT];
-	struct mlx5_ib_flow_prio	rdma_tx[MLX5_IB_NUM_FLOW_FT];
-	struct mlx5_ib_flow_prio	opfcs[MLX5_IB_OPCOUNTER_MAX];
-	struct mlx5_ib_flow_prio        *rdma_transport_rx[MLX5_RDMA_TRANSPORT_BYPASS_PRIO];
-	struct mlx5_ib_flow_prio        *rdma_transport_tx[MLX5_RDMA_TRANSPORT_BYPASS_PRIO];
 	struct mlx5_ib_flow_prio        *nic_rx_class[MLX5_RDMA_TRANSPORT_BYPASS_PRIO];
 	/* Protect flow steering bypass flow tables
 	 * when add/del flow rules.
@@ -316,6 +330,10 @@ struct mlx5_ib_flow_db {
 	 * simultaneously.
 	 */
 	struct mutex			lock;
+	/* Serializes changes of the optional counter tables in the opfc_prios
+	 * of every core device and of the port optional counters.
+	 */
+	struct mutex			opfc_lock;
 };
 
 /* Use macros here so that don't have to duplicate
@@ -573,7 +591,7 @@ enum mlx5_ib_cq_pr_flags {
 struct mlx5_ib_cq {
 	struct ib_cq		ibcq;
 	struct mlx5_core_cq	mcq;
-	struct mlx5_core_dev	*mdev;
+	struct mlx5r_gvmi	*gvmi;
 	struct mlx5_ib_cq_buf	buf;
 	struct mlx5_db		db;
 
@@ -686,7 +704,7 @@ struct mlx5_ib_mkey {
 struct mlx5_ib_mr {
 	struct ib_mr ibmr;
 	struct mlx5_ib_mkey mmkey;
-	struct mlx5_core_dev *mdev;
+	struct mlx5r_gvmi *gvmi;
 
 	struct ib_umem *umem;
 	/* The mr is data direct related */
@@ -804,7 +822,6 @@ struct mlx5_ib_resources {
 	struct ib_srq	*s0;
 	struct ib_srq	*s1;
 	struct mutex srq_lock;
-	struct mlx5_ib_port_resources ports[2];
 };
 
 #define MAX_OPFC_RULES 2
@@ -821,15 +838,17 @@ struct mlx5_ib_counters {
 	u32 num_cong_counters;
 	u32 num_ext_ppcnt_counters;
 	u32 num_op_counters;
-	u16 set_id;
-	struct mlx5_ib_op_fc opfcs[MLX5_IB_OPCOUNTER_MAX];
+	u16 set_id[MLX5_IB_MAX_GVMIS];
+	struct mlx5_ib_op_fc opfcs[MLX5_IB_MAX_GVMIS][MLX5_IB_OPCOUNTER_MAX];
 };
 
-int mlx5_ib_fs_add_op_fc(struct mlx5_ib_dev *dev, u32 port_num,
+struct mlx5r_gvmi;
+
+int mlx5_ib_fs_add_op_fc(struct mlx5r_gvmi *gvmi, u32 port_num,
 			 struct mlx5_ib_op_fc *opfc,
 			 enum mlx5_ib_optional_counter_type type);
 
-void mlx5_ib_fs_remove_op_fc(struct mlx5_ib_dev *dev,
+void mlx5_ib_fs_remove_op_fc(struct mlx5r_gvmi *gvmi,
 			     struct mlx5_ib_op_fc *opfc,
 			     enum mlx5_ib_optional_counter_type type);
 
@@ -839,7 +858,7 @@ int mlx5r_fs_bind_op_fc(struct ib_qp *qp,
 
 void mlx5r_fs_unbind_op_fc(struct ib_qp *qp, struct xarray *qpn_opfc_xa);
 
-void mlx5r_fs_destroy_fcs(struct mlx5_ib_dev *dev,
+void mlx5r_fs_destroy_fcs(struct mlx5_core_dev *mdev,
 			  struct mlx5_fc *fc_arr[MLX5_IB_OPCOUNTER_MAX]);
 
 struct mlx5_ib_multiport_info;
@@ -935,6 +954,7 @@ enum mlx5_ib_stages {
 	MLX5_IB_STAGE_INIT,
 	MLX5_IB_STAGE_FS,
 	MLX5_IB_STAGE_CAPS,
+	MLX5_IB_STAGE_XRC_MEMIC_VAR,
 	MLX5_IB_STAGE_NON_DEFAULT_CB,
 	MLX5_IB_STAGE_ROCE,
 	MLX5_IB_STAGE_QP,
@@ -990,7 +1010,7 @@ struct mlx5_ib_flow_action {
 			struct mlx5_accel_esp_xfrm *ctx;
 		} esp_aes_gcm;
 		struct {
-			struct mlx5_ib_dev *dev;
+			enum mlx5_flow_namespace_type ns_type;
 			u32 sub_type;
 			union {
 				struct mlx5_modify_hdr *modify_hdr;
@@ -1012,6 +1032,7 @@ struct mlx5_dm {
 
 struct mlx5_read_counters_attr {
 	struct mlx5_fc *hw_cntrs_hndl;
+	struct mlx5r_gvmi *gvmi;
 	u64 *out;
 	u32 flags;
 };
@@ -1026,6 +1047,7 @@ struct mlx5_ib_mcounters {
 	/* number of counters supported for this counters type */
 	u32 counters_num;
 	struct mlx5_fc *hw_cntrs_hndl;
+	struct mlx5r_gvmi *gvmi;
 	/* read function for this counters type */
 	int (*read_counters)(struct ib_device *ibdev,
 			     struct mlx5_read_counters_attr *read_attr);
@@ -1046,7 +1068,7 @@ to_mcounters(struct ib_counters *ibcntrs)
 }
 
 int parse_flow_flow_action(struct mlx5_ib_flow_action *maction,
-			   bool is_egress,
+			   enum mlx5_flow_namespace_type ns_type,
 			   struct mlx5_flow_act *action);
 struct mlx5_ib_lb_state {
 	/* protect the user_td */
@@ -1106,9 +1128,42 @@ struct mlx5_macsec {
 	struct notifier_block blocking_events_nb;
 };
 
+struct mlx5r_gvmi_flow_db {
+	struct mlx5_ib_flow_prio	opfc_prios[MLX5_IB_OPCOUNTER_MAX];
+	struct mlx5_ib_flow_prio	egress_prios[MLX5_IB_NUM_FLOW_FT];
+	struct mlx5_ib_flow_prio	sniffer_tx;
+	struct mlx5_ib_flow_prio	rdma_rx[MLX5_IB_NUM_FLOW_FT];
+	struct mlx5_ib_flow_prio	rdma_tx[MLX5_IB_NUM_FLOW_FT];
+	struct mlx5_ib_flow_prio	*rdma_transport_rx[MLX5_RDMA_TRANSPORT_BYPASS_PRIO];
+	struct mlx5_ib_flow_prio	*rdma_transport_tx[MLX5_RDMA_TRANSPORT_BYPASS_PRIO];
+};
+
+struct mlx5r_gvmi {
+	struct mlx5_ib_dev	*dev;
+	struct mlx5_core_dev	*mdev;
+	struct device		*dma_device;
+	struct umr_common	umrc;
+	struct mlx5_sq_bfreg	bfreg;
+	struct mlx5_sq_bfreg	fp_bfreg;
+	struct mlx5_ib_pf_eq	odp_pf_eq;
+	struct xarray		odp_mkeys;
+	struct mlx5_special_mkeys	mkeys;
+	struct mlx5_ib_resources	devr;
+	struct mlx5r_gvmi_flow_db	*flow_db;
+	struct notifier_block	sys_error_events;
+	struct notifier_block	qp_events;
+	struct notifier_block	srq_events;
+	struct notifier_block	delay_drop_events;
+	struct notifier_block	data_direct_nb;
+	struct mlx5_qp_table	qp_table;
+	struct mlx5_srq_table	srq_table;
+	u16			devx_whitelist_uid;
+	struct mlx5_devx_event_table	devx_event_table;
+	struct mlx5_async_ctx		async_ctx;
+};
+
 struct mlx5_ib_dev {
 	struct ib_device		ib_dev;
-	struct mlx5_core_dev		*mdev;
 	/* Protects data_direct_mr_list and serializes mr
 	 * registration/deregistration with data direct device unbind.
 	 */
@@ -1117,7 +1172,8 @@ struct mlx5_ib_dev {
 	/* Protects ib_active writes and the ports' pending_port_events */
 	spinlock_t			pending_events_lock;
 	struct work_struct		pending_events_work;
-	struct notifier_block		sys_error_events;
+	struct mlx5r_gvmi		gvmi[MLX5_IB_MAX_GVMIS];
+	u8				num_gvmis;
 	struct notifier_block           lag_events;
 	int				num_ports;
 	/* serialize update of capability mask
@@ -1132,10 +1188,10 @@ struct mlx5_ib_dev {
 	u8				is_rep:1;
 	u8				lag_active:1;
 	u8				fill_delay;
-	struct umr_common		umrc;
 	/* sync used page count stats
 	 */
-	struct mlx5_ib_resources	devr;
+	struct mlx5_ib_port_resources	port_res[2];
+	struct ida			counter_ida;
 
 	atomic_t			mkey_var;
 	/* Prevents soft lock on massive reg MRs */
@@ -1143,20 +1199,14 @@ struct mlx5_ib_dev {
 	struct ib_odp_caps	odp_caps;
 	u64			odp_max_size;
 	struct mutex		odp_eq_mutex;
-	struct mlx5_ib_pf_eq	odp_pf_eq;
-
-	struct xarray		odp_mkeys;
 
 	struct mlx5_ib_flow_db	*flow_db;
 	/* protect resources needed as part of reset flow */
 	spinlock_t		reset_flow_resource_lock;
 	struct list_head	qp_list;
 	struct list_head data_direct_mr_list;
-	struct notifier_block data_direct_nb;
 	/* Array with num_ports elements */
 	struct mlx5_ib_port	*port;
-	struct mlx5_sq_bfreg	bfreg;
-	struct mlx5_sq_bfreg	fp_bfreg;
 	struct mlx5_ib_delay_drop	delay_drop;
 	const struct mlx5_ib_profile	*profile;
 
@@ -1165,18 +1215,13 @@ struct mlx5_ib_dev {
 	struct list_head	ib_dev_list;
 	u64			sys_image_guid;
 	struct mlx5_dm		dm;
-	u16			devx_whitelist_uid;
-	struct mlx5_srq_table   srq_table;
-	struct mlx5_qp_table    qp_table;
-	struct mlx5_async_ctx   async_ctx;
-	struct mlx5_devx_event_table devx_event_table;
+	struct xarray		dct_xa;
 	struct mlx5_var_table var_table;
 
 	struct xarray sig_mrs;
 	struct mlx5_port_caps port_caps[MLX5_MAX_PORTS];
 	u16 pkey_table_len;
 	u8 lag_ports;
-	struct mlx5_special_mkeys mkeys;
 
 #ifdef CONFIG_MLX5_MACSEC
 	struct mlx5_macsec macsec;
@@ -1266,6 +1311,25 @@ static inline struct mlx5_ib_mr *to_mmr(struct ib_mr *ibmr)
 	return container_of(ibmr, struct mlx5_ib_mr, ibmr);
 }
 
+#define mlx5r_for_each_gvmi(dev, pos, i)				\
+	for (i = 0, pos = (dev)->gvmi; i < (dev)->num_gvmis; i++, pos++)
+
+static inline u8 mlx5r_gvmi_idx(const struct mlx5r_gvmi *gvmi)
+{
+	return gvmi - gvmi->dev->gvmi;
+}
+
+static inline struct mlx5_core_dev *
+mlx5r_primary_mdev(struct mlx5_ib_dev *dev)
+{
+	return dev->gvmi[0].mdev;
+}
+
+static inline bool mlx5r_sd_active(struct mlx5_ib_dev *dev)
+{
+	return dev->num_gvmis > 1;
+}
+
 /*
  * Device resolvers.
  *
@@ -1275,12 +1339,12 @@ static inline struct mlx5_ib_mr *to_mmr(struct ib_mr *ibmr)
  */
 static inline struct mlx5_core_dev *__ib_pd_to_mdev(struct ib_pd *pd)
 {
-	return to_dev(pd->device)->mdev;
+	return to_mpd(pd)->gvmi->mdev;
 }
 
 static inline struct mlx5_core_dev *__mlx5_ib_pd_to_mdev(struct mlx5_ib_pd *pd)
 {
-	return to_dev(pd->ibpd.device)->mdev;
+	return pd->gvmi->mdev;
 }
 
 #define pd_to_mdev(pd) \
@@ -1288,11 +1352,22 @@ static inline struct mlx5_core_dev *__mlx5_ib_pd_to_mdev(struct mlx5_ib_pd *pd)
 		struct ib_pd * : __ib_pd_to_mdev, \
 		struct mlx5_ib_pd * : __mlx5_ib_pd_to_mdev)(pd)
 
+static inline struct mlx5r_gvmi *ibqp_to_gvmi(struct ib_qp *ibqp)
+{
+	/* Only XRC target QPs have no PD, and XRC is out of scope for SD */
+	if (!ibqp->pd)
+		return &to_dev(ibqp->device)->gvmi[0];
+	return to_mpd(ibqp->pd)->gvmi;
+}
+
+static inline struct ib_pd *ibqp_to_pd(struct ib_qp *ibqp)
+{
+	return ibqp->pd ?: ibqp_to_gvmi(ibqp)->devr.p0;
+}
+
 static inline struct mlx5_core_dev *__ibqp_to_mdev(struct ib_qp *ibqp)
 {
-	struct ib_pd *pd = ibqp->pd ?: to_dev(ibqp->device)->devr.p0;
-
-	return pd_to_mdev(pd);
+	return ibqp_to_gvmi(ibqp)->mdev;
 }
 
 static inline struct mlx5_core_dev *__mlx5_ibqp_to_mdev(struct mlx5_ib_qp *qp)
@@ -1318,7 +1393,7 @@ static inline struct mlx5_core_dev *srq_to_mdev(struct mlx5_core_srq *msrq)
 
 static inline struct mlx5_core_dev *mr_to_mdev(struct mlx5_ib_mr *mr)
 {
-	return mr->mdev;
+	return mr->gvmi->mdev;
 }
 
 static inline struct mlx5_core_dev *mw_to_mdev(struct ib_mw *ibmw)
@@ -1328,12 +1403,17 @@ static inline struct mlx5_core_dev *mw_to_mdev(struct ib_mw *ibmw)
 
 static inline struct mlx5_core_dev *uctx_to_mdev(struct mlx5_ib_ucontext *uctx)
 {
-	return to_dev(uctx->ibucontext.device)->mdev;
+	return uctx->gvmi->mdev;
 }
 
 static inline struct mlx5_core_dev *cq_to_mdev(struct mlx5_ib_cq *cq)
 {
-	return cq->mdev;
+	return cq->gvmi->mdev;
+}
+
+static inline struct mlx5r_gvmi *pf_eq_to_gvmi(struct mlx5_ib_pf_eq *eq)
+{
+	return container_of(eq, struct mlx5r_gvmi, odp_pf_eq);
 }
 
 static inline struct mlx5_ib_mw *to_mmw(struct ib_mw *ibmw)
@@ -1354,8 +1434,8 @@ to_mmmap(struct rdma_user_mmap_entry *rdma_entry)
 		struct mlx5_user_mmap_entry, rdma_entry);
 }
 
-int mlx5_ib_dev_res_cq_init(struct mlx5_ib_dev *dev);
-int mlx5_ib_dev_res_srq_init(struct mlx5_ib_dev *dev);
+int mlx5_ib_dev_res_cq_init(struct mlx5r_gvmi *gvmi);
+int mlx5_ib_dev_res_srq_init(struct mlx5r_gvmi *gvmi);
 int mlx5_ib_db_map_user(struct mlx5_ib_ucontext *context,
 			const struct uverbs_attr_bundle *attrs, u16 attr_id,
 			unsigned long virt, struct mlx5_db *db);
@@ -1409,6 +1489,7 @@ int mlx5_ib_arm_cq(struct ib_cq *ibcq, enum ib_cq_notify_flags flags);
 int mlx5_ib_modify_cq(struct ib_cq *cq, u16 cq_count, u16 cq_period);
 int mlx5_ib_resize_cq(struct ib_cq *ibcq, unsigned int entries,
 		      struct ib_udata *udata);
+struct ib_pd *mlx5r_alloc_kernel_pd(struct mlx5r_gvmi *gvmi);
 struct ib_mr *mlx5_ib_get_dma_mr(struct ib_pd *pd, int acc);
 struct ib_mr *mlx5_ib_reg_user_mr(struct ib_pd *pd, u64 start, u64 length,
 				  u64 virt_addr, int access_flags,
@@ -1475,8 +1556,7 @@ void mlx5_ib_populate_pas(struct ib_umem *umem, size_t page_size, __be64 *pas,
 int mlx5_ib_get_cqe_size(struct ib_cq *ibcq);
 int mlx5r_frmr_pools_init(struct ib_device *device);
 void mlx5r_frmr_pools_cleanup(struct ib_device *device);
-struct mlx5_ib_mr *mlx5_mr_cache_alloc(struct mlx5_ib_dev *dev,
-				       struct mlx5_core_dev *mdev,
+struct mlx5_ib_mr *mlx5_mr_cache_alloc(struct mlx5r_gvmi *gvmi,
 				       int access_flags, int access_mode,
 				       int ndescs);
 
@@ -1495,11 +1575,11 @@ int mlx5_ib_destroy_rwq_ind_table(struct ib_rwq_ind_table *wq_ind_table);
 struct ib_mr *mlx5_ib_reg_dm_mr(struct ib_pd *pd, struct ib_dm *dm,
 				struct ib_dm_mr_attr *attr,
 				struct uverbs_attr_bundle *attrs);
-void mlx5_ib_revoke_data_direct_mrs(struct mlx5_ib_dev *dev);
+void mlx5_ib_revoke_data_direct_mrs(struct mlx5r_gvmi *gvmi);
 
 #ifdef CONFIG_INFINIBAND_ON_DEMAND_PAGING
 int mlx5_ib_odp_init_one(struct mlx5_ib_dev *ibdev);
-int mlx5r_odp_create_eq(struct mlx5_ib_dev *dev, struct mlx5_ib_pf_eq *eq);
+int mlx5r_odp_create_eq(struct ib_pd *pd);
 void mlx5_ib_odp_cleanup_one(struct mlx5_ib_dev *ibdev);
 int __init mlx5_ib_odp_init(void);
 void mlx5_ib_odp_cleanup(void);
@@ -1513,11 +1593,7 @@ int mlx5_ib_advise_mr_prefetch(struct ib_pd *pd,
 int mlx5_ib_init_odp_mr(struct mlx5_ib_mr *mr, struct ib_pd *pd);
 #else /* CONFIG_INFINIBAND_ON_DEMAND_PAGING */
 static inline int mlx5_ib_odp_init_one(struct mlx5_ib_dev *ibdev) { return 0; }
-static inline int mlx5r_odp_create_eq(struct mlx5_ib_dev *dev,
-				      struct mlx5_ib_pf_eq *eq)
-{
-	return 0;
-}
+static inline int mlx5r_odp_create_eq(struct ib_pd *pd) { return 0; }
 static inline void mlx5_ib_odp_cleanup_one(struct mlx5_ib_dev *ibdev) {}
 static inline int mlx5_ib_odp_init(void) { return 0; }
 static inline void mlx5_ib_odp_cleanup(void)				    {}
@@ -1552,6 +1628,8 @@ extern const struct mmu_interval_notifier_ops mlx5_mn_ops;
 void __mlx5_ib_remove(struct mlx5_ib_dev *dev,
 		      const struct mlx5_ib_profile *profile,
 		      int stage);
+void mlx5r_init_single_gvmi(struct mlx5_ib_dev *dev,
+			    struct mlx5_core_dev *mdev);
 int __mlx5_ib_add(struct mlx5_ib_dev *dev,
 		  const struct mlx5_ib_profile *profile);
 
@@ -1684,12 +1762,12 @@ int bfregn_to_uar_index(struct mlx5_core_dev *mdev,
 			struct mlx5_bfreg_info *bfregi, u32 bfregn,
 			bool dyn_bfreg);
 
-static inline int mlx5r_store_odp_mkey(struct mlx5_ib_dev *dev,
+static inline int mlx5r_store_odp_mkey(struct xarray *odp_mkeys,
 				       struct mlx5_ib_mkey *mmkey)
 {
 	refcount_set(&mmkey->usecount, 1);
 
-	return xa_err(xa_store(&dev->odp_mkeys, mlx5_base_mkey(mmkey->key),
+	return xa_err(xa_store(odp_mkeys, mlx5_base_mkey(mmkey->key),
 			       mmkey, GFP_KERNEL));
 }
 
@@ -1711,7 +1789,7 @@ static inline bool
 mlx5_ib_lag_should_assign_affinity(struct mlx5_ib_dev *dev,
 				   struct mlx5_core_dev *mdev)
 {
-	if (dev->lag_active && mlx5_virt_lag_is_supported(dev->mdev))
+	if (dev->lag_active && mlx5_virt_lag_is_supported(mdev))
 		return 0;
 
 	/*

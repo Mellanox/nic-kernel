@@ -78,10 +78,10 @@ static void set_mkc_access_pd_addr_fields(void *mkc, int acc, u64 start_addr,
 	MLX5_SET64(mkc, mkc, start_addr, start_addr);
 }
 
-static int validate_ordering_access(struct mlx5_ib_dev *dev, int acc)
+static int validate_ordering_access(struct mlx5_core_dev *mdev, int acc)
 {
 	/* If HW disallows Strong Ordered writes, RO/UNORDERED must be set */
-	if (MLX5_CAP_GEN(dev->mdev, mkc_order_write_after_write_ro_only)) {
+	if (MLX5_CAP_GEN(mdev, mkc_order_write_after_write_ro_only)) {
 		if (!(acc & (IB_ACCESS_RELAXED_ORDERING | IB_ACCESS_UNORDERED)))
 			return -EOPNOTSUPP;
 	}
@@ -112,9 +112,9 @@ static int mlx5_ib_create_mkey(struct mlx5_ib_dev *dev,
 	return ret;
 }
 
-static int destroy_mkey(struct mlx5_ib_dev *dev, struct mlx5_ib_mr *mr)
+static int destroy_mkey(struct mlx5_ib_mr *mr)
 {
-	WARN_ON(xa_load(&dev->odp_mkeys, mlx5_base_mkey(mr->mmkey.key)));
+	WARN_ON(xa_load(&mr->gvmi->odp_mkeys, mlx5_base_mkey(mr->mmkey.key)));
 
 	return mlx5_core_destroy_mkey(mr_to_mdev(mr),
 				      mr->mmkey.key);
@@ -143,8 +143,22 @@ static int get_mkc_octo_size(unsigned int access_mode, unsigned int ndescs)
 #define MLX5_FRMR_POOLS_KEY_VENDOR_KEY_SUPPORTED \
 	MLX5_FRMR_POOLS_KEY_ACCESS_MODE_KSM_MASK
 
+#define MLX5_FRMR_POOLS_KERNEL_KEY_GVMI_MASK GENMASK_ULL(31, 24)
 #define MLX5_FRMR_POOLS_KERNEL_KEY_PH_MASK GENMASK_ULL(23, 16)
 #define MLX5_FRMR_POOLS_KERNEL_KEY_ST_INDEX_MASK GENMASK_ULL(15, 0)
+
+static u64 mlx5r_frmr_key_gvmi(struct mlx5r_gvmi *gvmi)
+{
+	return FIELD_PREP(MLX5_FRMR_POOLS_KERNEL_KEY_GVMI_MASK,
+			  mlx5r_gvmi_idx(gvmi));
+}
+
+static struct mlx5r_gvmi *
+mlx5r_frmr_key_to_gvmi(struct mlx5_ib_dev *dev, const struct ib_frmr_key *key)
+{
+	return &dev->gvmi[FIELD_GET(MLX5_FRMR_POOLS_KERNEL_KEY_GVMI_MASK,
+				    key->kernel_vendor_key)];
+}
 
 static struct mlx5_ib_mr *
 _mlx5_frmr_pool_alloc(struct ib_pd *pd, struct ib_umem *umem,
@@ -160,7 +174,7 @@ _mlx5_frmr_pool_alloc(struct ib_pd *pd, struct ib_umem *umem,
 	if (!mr)
 		return ERR_PTR(-ENOMEM);
 
-	mr->mdev = pd_to_mdev(pd);
+	mr->gvmi = to_mpd(pd)->gvmi;
 
 	mr->ibmr.frmr.key.ats = mlx5_umem_needs_ats(mdev, umem,
 						    access_flags);
@@ -179,7 +193,8 @@ _mlx5_frmr_pool_alloc(struct ib_pd *pd, struct ib_umem *umem,
 
 	mr->ibmr.frmr.key.kernel_vendor_key =
 		FIELD_PREP(MLX5_FRMR_POOLS_KERNEL_KEY_ST_INDEX_MASK, st_index) |
-		FIELD_PREP(MLX5_FRMR_POOLS_KERNEL_KEY_PH_MASK, ph);
+		FIELD_PREP(MLX5_FRMR_POOLS_KERNEL_KEY_PH_MASK, ph) |
+		mlx5r_frmr_key_gvmi(mr->gvmi);
 	err = ib_frmr_pool_pop(&dev->ib_dev, &mr->ibmr);
 	if (err) {
 		kfree(mr);
@@ -191,14 +206,15 @@ _mlx5_frmr_pool_alloc(struct ib_pd *pd, struct ib_umem *umem,
 	return mr;
 }
 
-struct mlx5_ib_mr *mlx5_mr_cache_alloc(struct mlx5_ib_dev *dev,
-				       struct mlx5_core_dev *mdev,
+struct mlx5_ib_mr *mlx5_mr_cache_alloc(struct mlx5r_gvmi *gvmi,
 				       int access_flags, int access_mode,
 				       int ndescs)
 {
+	struct mlx5_ib_dev *dev = gvmi->dev;
 	struct ib_frmr_key key = {
 		.access_flags =
-			mlx5r_umr_get_unchangeable_access_flags(mdev, access_flags),
+			mlx5r_umr_get_unchangeable_access_flags(gvmi->mdev,
+								access_flags),
 		.vendor_key = access_mode == MLX5_MKC_ACCESS_MODE_MTT ?
 				      0 :
 				      MLX5_FRMR_POOLS_KEY_ACCESS_MODE_KSM_MASK,
@@ -208,11 +224,13 @@ struct mlx5_ib_mr *mlx5_mr_cache_alloc(struct mlx5_ib_dev *dev,
 	struct mlx5_ib_mr *mr;
 	int ret;
 
+	key.kernel_vendor_key |= mlx5r_frmr_key_gvmi(gvmi);
+
 	mr = kzalloc_obj(*mr);
 	if (!mr)
 		return ERR_PTR(-ENOMEM);
 
-	mr->mdev = mdev;
+	mr->gvmi = gvmi;
 
 	init_waitqueue_head(&mr->mmkey.wait);
 
@@ -237,6 +255,7 @@ static int mlx5r_create_mkeys(struct ib_device *device, struct ib_frmr_key *key,
 			MLX5_MKC_ACCESS_MODE_MTT;
 
 	struct mlx5_ib_dev *dev = to_dev(device);
+	struct mlx5r_gvmi *gvmi = mlx5r_frmr_key_to_gvmi(dev, key);
 	size_t inlen = MLX5_ST_SZ_BYTES(create_mkey_in);
 	u16 st_index;
 	void *mkc;
@@ -249,7 +268,7 @@ static int mlx5r_create_mkeys(struct ib_device *device, struct ib_frmr_key *key,
 		return -ENOMEM;
 	mkc = MLX5_ADDR_OF(create_mkey_in, in, memory_key_mkey_entry);
 
-	set_mkc_access_pd_addr_fields(mkc, key->access_flags, 0, dev->umrc.pd);
+	set_mkc_access_pd_addr_fields(mkc, key->access_flags, 0, gvmi->umrc.pd);
 	MLX5_SET(mkc, mkc, free, 1);
 	MLX5_SET(mkc, mkc, umr_en, 1);
 	MLX5_SET(mkc, mkc, access_mode_1_0, access_mode & 0x3);
@@ -276,7 +295,7 @@ static int mlx5r_create_mkeys(struct ib_device *device, struct ib_frmr_key *key,
 
 	for (i = 0; i < count; i++) {
 		assign_mkey_variant(dev, handles + i, in);
-		err = mlx5_core_create_mkey(dev->mdev, handles + i, in, inlen);
+		err = mlx5_core_create_mkey(gvmi->mdev, handles + i, in, inlen);
 		if (err)
 			goto free_in;
 	}
@@ -284,18 +303,20 @@ free_in:
 	kfree(in);
 	if (err)
 		for (i--; i >= 0; i--)
-			mlx5_core_destroy_mkey(dev->mdev, handles[i]);
+			mlx5_core_destroy_mkey(gvmi->mdev, handles[i]);
 	return err;
 }
 
-static void mlx5r_destroy_mkeys(struct ib_device *device, u32 *handles,
+static void mlx5r_destroy_mkeys(struct ib_device *device,
+				const struct ib_frmr_key *key, u32 *handles,
 				unsigned int count)
 {
 	struct mlx5_ib_dev *dev = to_dev(device);
+	struct mlx5_core_dev *mdev = mlx5r_frmr_key_to_gvmi(dev, key)->mdev;
 	int i, err;
 
 	for (i = 0; i < count; i++) {
-		err = mlx5_core_destroy_mkey(dev->mdev, handles[i]);
+		err = mlx5_core_destroy_mkey(mdev, handles[i]);
 		if (err)
 			pr_warn_ratelimited(
 				"mlx5_ib: failed to destroy mkey %d: %d",
@@ -307,24 +328,24 @@ static int mlx5r_build_frmr_key(struct ib_device *device,
 				const struct ib_frmr_key *in,
 				struct ib_frmr_key *out)
 {
-	struct mlx5_ib_dev *dev = to_dev(device);
+	struct mlx5_core_dev *mdev = mlx5r_primary_mdev(to_dev(device));
 	int err;
 
 	/* check HW capabilities of users requested frmr key */
-	if ((in->ats && !MLX5_CAP_GEN(dev->mdev, ats)) ||
-	    ilog2(in->num_dma_blocks) > mkey_max_umr_order(dev->mdev))
+	if ((in->ats && !MLX5_CAP_GEN(mdev, ats)) ||
+	    ilog2(in->num_dma_blocks) > mkey_max_umr_order(mdev))
 		return -EOPNOTSUPP;
 
 	if (in->vendor_key & ~MLX5_FRMR_POOLS_KEY_VENDOR_KEY_SUPPORTED)
 		return -EOPNOTSUPP;
 
-	err = validate_ordering_access(dev, in->access_flags);
+	err = validate_ordering_access(mdev, in->access_flags);
 	if (err)
 		return err;
 
 	out->ats = in->ats;
 	out->access_flags =
-		mlx5r_umr_get_unchangeable_access_flags(dev->mdev, in->access_flags);
+		mlx5r_umr_get_unchangeable_access_flags(mdev, in->access_flags);
 	out->vendor_key = in->vendor_key;
 	out->num_dma_blocks = in->num_dma_blocks;
 
@@ -363,7 +384,7 @@ struct ib_mr *mlx5_ib_get_dma_mr(struct ib_pd *pd, int acc)
 	if (!mr)
 		return ERR_PTR(-ENOMEM);
 
-	mr->mdev = pd_to_mdev(pd);
+	mr->gvmi = to_mpd(pd)->gvmi;
 
 	in = kzalloc(inlen, GFP_KERNEL);
 	if (!in) {
@@ -485,7 +506,7 @@ reg_create_crossing_vhca_mr(struct ib_pd *pd, u64 iova, u64 length, int access_f
 	if (!mr)
 		return ERR_PTR(-ENOMEM);
 
-	mr->mdev = pd_to_mdev(pd);
+	mr->gvmi = to_mpd(pd)->gvmi;
 
 	inlen = MLX5_ST_SZ_BYTES(create_mkey_in);
 	in = kvzalloc(inlen, GFP_KERNEL);
@@ -553,7 +574,7 @@ static struct mlx5_ib_mr *reg_create(struct ib_pd *pd, struct ib_umem *umem,
 	if (!mr)
 		return ERR_PTR(-ENOMEM);
 
-	mr->mdev = pd_to_mdev(pd);
+	mr->gvmi = to_mpd(pd)->gvmi;
 
 	mr->ibmr.pd = pd;
 	mr->access_flags = access_flags;
@@ -585,10 +606,10 @@ static struct mlx5_ib_mr *reg_create(struct ib_pd *pd, struct ib_umem *umem,
 
 	mkc = MLX5_ADDR_OF(create_mkey_in, in, memory_key_mkey_entry);
 	set_mkc_access_pd_addr_fields(mkc, access_flags, iova,
-				      populate ? pd : dev->umrc.pd);
+				      populate ? pd : mr->gvmi->umrc.pd);
 	/* In case a data direct flow, overwrite the pdn field by its internal kernel PD */
 	if (umem->is_dmabuf && ksm_mode)
-		MLX5_SET(mkc, mkc, pd, dev->mdev->data_direct->pdn);
+		MLX5_SET(mkc, mkc, pd, mdev->data_direct->pdn);
 
 	MLX5_SET(mkc, mkc, free, !populate);
 	MLX5_SET(mkc, mkc, access_mode_1_0, access_mode);
@@ -653,7 +674,7 @@ static struct ib_mr *mlx5_ib_get_dm_mr(struct ib_pd *pd, u64 start_addr,
 	if (!mr)
 		return ERR_PTR(-ENOMEM);
 
-	mr->mdev = pd_to_mdev(pd);
+	mr->gvmi = to_mpd(pd)->gvmi;
 
 	in = kzalloc(inlen, GFP_KERNEL);
 	if (!in) {
@@ -708,12 +729,11 @@ struct ib_mr *mlx5_ib_reg_dm_mr(struct ib_pd *pd, struct ib_dm *dm,
 				struct uverbs_attr_bundle *attrs)
 {
 	struct mlx5_ib_dm *mdm = to_mdm(dm);
-	struct mlx5_core_dev *mdev = to_dev(dm->device)->mdev;
-	struct mlx5_ib_dev *ib_dev = to_dev(dm->device);
+	struct mlx5_core_dev *mdev = mlx5r_primary_mdev(to_dev(dm->device));
 	u64 start_addr = mdm->dev_addr + attr->offset;
 	int mode, err;
 
-	err = validate_ordering_access(ib_dev, attr->access_flags);
+	err = validate_ordering_access(mdev, attr->access_flags);
 	if (err)
 		return ERR_PTR(err);
 
@@ -814,7 +834,7 @@ static struct ib_mr *create_user_odp_mr(struct ib_pd *pd, u64 start, u64 length,
 	if (!IS_ENABLED(CONFIG_INFINIBAND_ON_DEMAND_PAGING))
 		return ERR_PTR(-EOPNOTSUPP);
 
-	err = mlx5r_odp_create_eq(dev, &dev->odp_pf_eq);
+	err = mlx5r_odp_create_eq(pd);
 	if (err)
 		return ERR_PTR(err);
 	if (!start && length == U64_MAX) {
@@ -833,8 +853,9 @@ static struct ib_mr *create_user_odp_mr(struct ib_pd *pd, u64 start, u64 length,
 	if (!mlx5r_umr_can_load_pas(pd_to_mdev(pd), length))
 		return ERR_PTR(-EINVAL);
 
-	odp = ib_umem_odp_get(&dev->ib_dev, start, length, access_flags,
-			      &mlx5_mn_ops);
+	odp = ib_umem_odp_get_with_dma_device(to_mpd(pd)->gvmi->dma_device,
+					      start, length, access_flags,
+					      &mlx5_mn_ops);
 	if (IS_ERR(odp))
 		return ERR_CAST(odp);
 
@@ -849,7 +870,7 @@ static struct ib_mr *create_user_odp_mr(struct ib_pd *pd, u64 start, u64 length,
 	xa_init(&mr->implicit_children);
 
 	odp->private = mr;
-	err = mlx5r_store_odp_mkey(dev, &mr->mmkey);
+	err = mlx5r_store_odp_mkey(&mr->gvmi->odp_mkeys, &mr->mmkey);
 	if (err)
 		goto err_dereg_mr;
 
@@ -879,18 +900,20 @@ struct ib_mr *mlx5_ib_reg_user_mr(struct ib_pd *pd, u64 start, u64 length,
 	mlx5_ib_dbg(dev, "start 0x%llx, iova 0x%llx, length 0x%llx, access_flags 0x%x\n",
 		    start, iova, length, access_flags);
 
-	err = validate_ordering_access(dev, access_flags);
+	err = validate_ordering_access(pd_to_mdev(pd), access_flags);
 	if (err)
 		return ERR_PTR(err);
 
-	err = mlx5r_umr_resource_init(dev);
+	err = mlx5r_umr_resource_init(to_mpd(pd)->gvmi);
 	if (err)
 		return ERR_PTR(err);
 
 	if (access_flags & IB_ACCESS_ON_DEMAND)
 		return create_user_odp_mr(pd, start, length, iova, access_flags,
 					  udata);
-	umem = ib_umem_get_va(&dev->ib_dev, start, length, access_flags);
+	umem = ib_umem_get_va_with_dma_device(&dev->ib_dev,
+					      to_mpd(pd)->gvmi->dma_device,
+					      start, length, access_flags);
 	if (IS_ERR(umem))
 		return ERR_CAST(umem);
 	return create_real_mr(pd, umem, iova, access_flags, dmah);
@@ -977,11 +1000,10 @@ int mlx5_ib_dmabuf_mr_update_pas(struct mlx5_ib_mr *mr, u32 pdn, u32 flags)
 static int mlx5_ib_init_dmabuf_mr_locked(struct mlx5_ib_mr *mr,
 					 struct ib_pd *pd)
 {
-	struct mlx5_ib_dev *dev = mr_to_dev(mr);
 	u32 pdn;
 
 	if (mr->data_direct)
-		pdn = dev->mdev->data_direct->pdn;
+		pdn = mr_to_mdev(mr)->data_direct->pdn;
 	else
 		pdn = to_mpd(pd)->pdn;
 
@@ -1044,13 +1066,17 @@ reg_user_mr_dmabuf(struct ib_pd *pd, struct device *dma_device,
 	u8 ph = MLX5_IB_NO_PH;
 	int err;
 
-	err = mlx5r_umr_resource_init(dev);
+	err = mlx5r_umr_resource_init(to_mpd(pd)->gvmi);
 	if (err)
 		return ERR_PTR(err);
 
+	if (!dma_device)
+		dma_device = to_mpd(pd)->gvmi->dma_device;
+
 	if (!pinned_mode) {
-		umem_dmabuf = ib_umem_dmabuf_get_pinned_revocable_and_lock(
-				&dev->ib_dev, offset, length, fd, access_flags);
+		umem_dmabuf =
+			ib_umem_dmabuf_get_revocable_and_lock_with_dma_device(
+				dma_device, offset, length, fd, access_flags);
 		if (!IS_ERR(umem_dmabuf)) {
 			revocable_and_pinned = true;
 		} else {
@@ -1061,16 +1087,13 @@ reg_user_mr_dmabuf(struct ib_pd *pd, struct device *dma_device,
 				return ERR_CAST(umem_dmabuf);
 			}
 			umem_dmabuf = ib_umem_dmabuf_get(
-				&dev->ib_dev, offset, length, fd,
+				dma_device, offset, length, fd,
 				access_flags, &mlx5_ib_dmabuf_attach_ops);
 		}
-	} else if (dma_device)
-		umem_dmabuf = ib_umem_dmabuf_get_pinned_with_dma_device(&dev->ib_dev,
-				dma_device, offset, length,
-				fd, access_flags);
-	else
-		umem_dmabuf = ib_umem_dmabuf_get_pinned(
-			&dev->ib_dev, offset, length, fd, access_flags);
+	} else {
+		umem_dmabuf = ib_umem_dmabuf_get_pinned_with_dma_device(
+				dma_device, offset, length, fd, access_flags);
+	}
 
 	if (IS_ERR(umem_dmabuf)) {
 		mlx5_ib_dbg(dev, "umem_dmabuf get failed (%pe)\n", umem_dmabuf);
@@ -1118,11 +1141,11 @@ reg_user_mr_dmabuf(struct ib_pd *pd, struct device *dma_device,
 	}
 
 	if (!pinned_mode) {
-		err = mlx5r_odp_create_eq(dev, &dev->odp_pf_eq);
+		err = mlx5r_odp_create_eq(pd);
 		if (err)
 			goto err_dereg_mr;
 
-		err = mlx5r_store_odp_mkey(dev, &mr->mmkey);
+		err = mlx5r_store_odp_mkey(&mr->gvmi->odp_mkeys, &mr->mmkey);
 		if (err)
 			goto err_dereg_mr;
 	} else {
@@ -1146,6 +1169,7 @@ reg_user_mr_dmabuf_by_data_direct(struct ib_pd *pd, u64 offset,
 {
 	struct mlx5_ib_dev *dev = to_dev(pd->device);
 	struct mlx5_data_direct_dev *data_direct_dev;
+	struct mlx5_core_dev *mdev = pd_to_mdev(pd);
 	struct ib_mr *crossing_mr;
 	struct ib_mr *crossed_mr;
 	int ret = 0;
@@ -1155,7 +1179,7 @@ reg_user_mr_dmabuf_by_data_direct(struct ib_pd *pd, u64 offset,
 		return ERR_PTR(-EOPNOTSUPP);
 
 	mutex_lock(&dev->data_direct_lock);
-	data_direct_dev = mlx5_data_direct_get_dev(dev->mdev->data_direct);
+	data_direct_dev = mlx5_data_direct_get_dev(mdev->data_direct);
 	if (!data_direct_dev) {
 		ret = -EINVAL;
 		goto end;
@@ -1164,7 +1188,7 @@ reg_user_mr_dmabuf_by_data_direct(struct ib_pd *pd, u64 offset,
 	/* If no device's 'data direct mkey' with RO flags exists
 	 * mask it out accordingly.
 	 */
-	if (!dev->mdev->data_direct->mkey_ro_valid)
+	if (!mdev->data_direct->mkey_ro_valid)
 		access_flags &= ~IB_ACCESS_RELAXED_ORDERING;
 	crossed_mr = reg_user_mr_dmabuf(pd, &data_direct_dev->pdev->dev,
 					offset, length, virt_addr, fd,
@@ -1218,7 +1242,7 @@ struct ib_mr *mlx5_ib_reg_user_mr_dmabuf(struct ib_pd *pd, u64 offset,
 		    "offset 0x%llx, virt_addr 0x%llx, length 0x%llx, fd %d, access_flags 0x%x, mlx5_access_flags 0x%x\n",
 		    offset, virt_addr, length, fd, access_flags, mlx5_access_flags);
 
-	err = validate_ordering_access(dev, access_flags);
+	err = validate_ordering_access(pd_to_mdev(pd), access_flags);
 	if (err)
 		return ERR_PTR(err);
 
@@ -1355,8 +1379,11 @@ struct ib_mr *mlx5_ib_rereg_user_mr(struct ib_mr *ib_mr, int flags, u64 start,
 		new_access_flags = mr->access_flags;
 	if (!(flags & IB_MR_REREG_PD))
 		new_pd = ib_mr->pd;
+	/* The mkey and the umem of an MR belong to its core device */
+	if (to_mpd(new_pd)->gvmi != mr->gvmi)
+		return ERR_PTR(-EINVAL);
 
-	err = validate_ordering_access(dev, new_access_flags);
+	err = validate_ordering_access(mr_to_mdev(mr), new_access_flags);
 	if (err)
 		return ERR_PTR(err);
 
@@ -1420,8 +1447,9 @@ struct ib_mr *mlx5_ib_rereg_user_mr(struct ib_mr *ib_mr, int flags, u64 start,
 		struct ib_umem *new_umem;
 		unsigned long page_size;
 
-		new_umem = ib_umem_get_va(&dev->ib_dev, start, length,
-					  new_access_flags);
+		new_umem = ib_umem_get_va_with_dma_device(&dev->ib_dev,
+				to_mpd(new_pd)->gvmi->dma_device, start, length,
+				new_access_flags);
 		if (IS_ERR(new_umem))
 			return ERR_CAST(new_umem);
 
@@ -1514,13 +1542,16 @@ static int mlx5_ib_revoke_data_direct_mr(struct mlx5_ib_mr *mr)
 	return 0;
 }
 
-void mlx5_ib_revoke_data_direct_mrs(struct mlx5_ib_dev *dev)
+void mlx5_ib_revoke_data_direct_mrs(struct mlx5r_gvmi *gvmi)
 {
+	struct mlx5_ib_dev *dev = gvmi->dev;
 	struct mlx5_ib_mr *mr, *next;
 
 	lockdep_assert_held(&dev->data_direct_lock);
 
 	list_for_each_entry_safe(mr, next, &dev->data_direct_mr_list, dd_node) {
+		if (mr->gvmi != gvmi)
+			continue;
 		list_del(&mr->dd_node);
 		mlx5_ib_revoke_data_direct_mr(mr);
 	}
@@ -1568,7 +1599,6 @@ static int mlx5r_handle_mkey_cleanup(struct mlx5_ib_mr *mr)
 {
 	bool is_odp_dma_buf = is_dmabuf_mr(mr) &&
 			      !to_ib_umem_dmabuf(mr->umem)->pinned;
-	struct mlx5_ib_dev *dev = to_dev(mr->ibmr.device);
 	bool is_odp = is_odp_mr(mr);
 	int ret;
 
@@ -1583,7 +1613,7 @@ static int mlx5r_handle_mkey_cleanup(struct mlx5_ib_mr *mr)
 		if (mr->revoked && mr->ibmr.frmr.pool)
 			return 0;
 
-		ret = destroy_mkey(dev, mr);
+		ret = destroy_mkey(mr);
 		if (!ret && mr->ibmr.frmr.pool)
 			ib_frmr_pool_drop(&mr->ibmr);
 		return ret;
@@ -1602,7 +1632,7 @@ static int mlx5r_handle_mkey_cleanup(struct mlx5_ib_mr *mr)
 	if (is_odp_dma_buf)
 		dma_resv_lock(to_ib_umem_dmabuf(mr->umem)->attach->dmabuf->resv,
 			      NULL);
-	ret = destroy_mkey(dev, mr);
+	ret = destroy_mkey(mr);
 	if (is_odp) {
 		if (!ret)
 			to_ib_umem_odp(mr->umem)->private = NULL;
@@ -1636,7 +1666,7 @@ static int __mlx5_ib_dereg_mr(struct ib_mr *ibmr)
 	 */
 	if (IS_ENABLED(CONFIG_INFINIBAND_ON_DEMAND_PAGING) &&
 	    refcount_read(&mr->mmkey.usecount) != 0 &&
-	    xa_erase(&mr_to_dev(mr)->odp_mkeys, mlx5_base_mkey(mr->mmkey.key)))
+	    xa_erase(&mr->gvmi->odp_mkeys, mlx5_base_mkey(mr->mmkey.key)))
 		mlx5r_deref_wait_odp_mkey(&mr->mmkey);
 
 	if (ibmr->type == IB_MR_TYPE_INTEGRITY) {
@@ -1792,7 +1822,7 @@ static struct mlx5_ib_mr *mlx5_ib_alloc_pi_mr(struct ib_pd *pd,
 	if (!mr)
 		return ERR_PTR(-ENOMEM);
 
-	mr->mdev = pd_to_mdev(pd);
+	mr->gvmi = to_mpd(pd)->gvmi;
 
 	mr->ibmr.pd = pd;
 	mr->ibmr.device = pd->device;
@@ -1896,7 +1926,7 @@ static int mlx5_alloc_integrity_descs(struct ib_pd *pd, struct mlx5_ib_mr *mr,
 	return 0;
 
 err_free_descs:
-	destroy_mkey(dev, mr);
+	destroy_mkey(mr);
 	mlx5_free_priv_descs(mr);
 err_free_mtt_mr:
 	mlx5_ib_dereg_mr(&mr->mtt_mr->ibmr, NULL);
@@ -1932,7 +1962,7 @@ static struct ib_mr *__mlx5_ib_alloc_mr(struct ib_pd *pd,
 	if (!mr)
 		return ERR_PTR(-ENOMEM);
 
-	mr->mdev = pd_to_mdev(pd);
+	mr->gvmi = to_mpd(pd)->gvmi;
 
 	in = kzalloc(inlen, GFP_KERNEL);
 	if (!in) {
@@ -2044,7 +2074,8 @@ int mlx5_ib_alloc_mw(struct ib_mw *ibmw, struct ib_udata *udata)
 	}
 
 	if (IS_ENABLED(CONFIG_INFINIBAND_ON_DEMAND_PAGING)) {
-		err = mlx5r_store_odp_mkey(dev, &mw->mmkey);
+		err = mlx5r_store_odp_mkey(&to_mpd(ibmw->pd)->gvmi->odp_mkeys,
+					   &mw->mmkey);
 		if (err)
 			goto free_mkey;
 	}
@@ -2061,11 +2092,11 @@ free:
 
 int mlx5_ib_dealloc_mw(struct ib_mw *mw)
 {
-	struct mlx5_ib_dev *dev = to_dev(mw->device);
 	struct mlx5_ib_mw *mmw = to_mmw(mw);
 
 	if (IS_ENABLED(CONFIG_INFINIBAND_ON_DEMAND_PAGING) &&
-	    xa_erase(&dev->odp_mkeys, mlx5_base_mkey(mmw->mmkey.key)))
+	    xa_erase(&to_mpd(mw->pd)->gvmi->odp_mkeys,
+		     mlx5_base_mkey(mmw->mmkey.key)))
 		/*
 		 * pagefault_single_data_segment() may be accessing mmw
 		 * if the user bound an ODP MR to this MW.

@@ -50,7 +50,10 @@ DECLARE_EVENT_CLASS(ib_umad_template,
 	),
 
 	TP_fast_assign(
-		__entry->dev_index = file->port->ib_dev->index;
+		/* Cleared by ib_umad_kill_port() once the device is removed */
+		struct ib_device *ib_dev = READ_ONCE(file->port->ib_dev);
+
+		__entry->dev_index = ib_dev ? ib_dev->index : U32_MAX;
 		__entry->port_num = file->port->port_num;
 
 		__entry->id = umad_hdr->id;
@@ -82,7 +85,7 @@ DECLARE_EVENT_CLASS(ib_umad_template,
 		__entry->attr_mod = mad_hdr->attr_mod;
 	),
 
-	TP_printk("%d:%d umad_hdr: id 0x%08x status 0x%08x ms %u ret %u " \
+	TP_printk("%u:%d umad_hdr: id 0x%08x status 0x%08x ms %u ret %u "
 		  "len %u QP%u qkey 0x%08x lid 0x%04x sl %u path_bits 0x%x " \
 		  "grh 0x%x gidi %u hop_lim %u traf_cl %u gid %pI6c " \
 		  "flow 0x%08x pkeyi %u  MAD: base_ver 0x%x class 0x%x " \

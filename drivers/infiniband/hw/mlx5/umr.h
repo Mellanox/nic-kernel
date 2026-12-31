@@ -14,7 +14,7 @@
 #define MLX5_IB_UMR_OCTOWORD	       16
 #define MLX5_IB_UMR_XLT_ALIGNMENT      64
 
-int mlx5r_umr_resource_init(struct mlx5_ib_dev *dev);
+int mlx5r_umr_resource_init(struct mlx5r_gvmi *gvmi);
 void mlx5r_umr_resource_cleanup(struct mlx5_ib_dev *dev);
 
 int mlx5r_umr_init(struct mlx5_ib_dev *dev);
