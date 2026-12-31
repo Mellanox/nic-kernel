@@ -103,10 +103,10 @@ static int mapping_show(struct seq_file *file, void *priv)
 	struct mlx5_core_dev *dev = file->private;
 	struct mlx5_lag *ldev;
 	bool hash = false;
+	int num_ports = 0;
 	bool lag_active;
-	int i, idx = 0;
-	int num_ports;
 	u8 *ports;
+	int i, d;
 
 	ldev = mlx5_lag_dev(dev);
 	ports = kcalloc(ldev->ports, sizeof(*ports), GFP_KERNEL);
@@ -122,9 +122,8 @@ static int mapping_show(struct seq_file *file, void *priv)
 					      &num_ports);
 			hash = true;
 		} else {
-			mlx5_ldev_for_each(i, 0, ldev)
-				ports[idx++] = ldev->v2p_map[i];
-			num_ports = ldev->ports;
+			mlx5_lag_for_each_by_index(i, d, ldev)
+				ports[num_ports++] = ldev->v2p_map[i];
 		}
 	}
 	mutex_unlock(&ldev->lock);
