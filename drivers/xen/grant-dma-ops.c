@@ -408,7 +408,7 @@ static void xen_grant_setup_dma_ops(struct device *dev, domid_t backend_domid)
 	if (devm_add_action_or_reset(dev, remove_xen_grant_dma_data, dev))
 		goto err;
 
-	dev->dma_ops = &xen_grant_dma_ops;
+	set_dma_ops(dev, &xen_grant_dma_ops);
 
 	return;
 

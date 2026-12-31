@@ -78,6 +78,8 @@ static inline void set_dma_ops(struct device *dev,
 			       const struct dma_map_ops *dma_ops)
 {
 	dev->dma_ops = dma_ops;
+	/* The unmap calls of the new ops must not be skipped */
+	dev_clear_dma_skip_unmap(dev);
 }
 #else /* CONFIG_ARCH_HAS_DMA_OPS */
 static inline const struct dma_map_ops *get_dma_ops(struct device *dev)
@@ -241,10 +243,27 @@ static inline bool dev_is_dma_coherent(struct device *dev)
 static inline void dma_reset_need_sync(struct device *dev)
 {
 #ifdef CONFIG_DMA_NEED_SYNC
-	/* Reset it only once so that the function can be called on hotpath */
+	/*
+	 * Write only once so that the function can be called on hotpath.
+	 * dma_swiotlb_used keeps dma_set_mask() from setting dma_skip_sync
+	 * again while SWIOTLB buffers may still be mapped.
+	 */
+	if (unlikely(!dev_dma_swiotlb_used(dev)))
+		dev_set_dma_swiotlb_used(dev);
 	if (unlikely(dev_dma_skip_sync(dev)))
 		dev_clear_dma_skip_sync(dev);
 #endif
+}
+
+static inline void dma_reset_skip_unmap(struct device *dev)
+{
+	/*
+	 * Reset it only once so that the function can be called on hotpath.
+	 * dma_reset_need_sync() has set dma_swiotlb_used, which keeps
+	 * dma_set_mask() from setting dma_skip_unmap again as well.
+	 */
+	if (unlikely(dev_dma_skip_unmap(dev)))
+		dev_clear_dma_skip_unmap(dev);
 }
 
 /*
