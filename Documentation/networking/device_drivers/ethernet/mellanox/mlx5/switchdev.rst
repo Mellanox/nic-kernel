@@ -279,3 +279,47 @@ safe to delete the SF port for graceful termination of the subfunction.
     pci/0000:06:00.0/32768: type eth netdev ens2f0npf0sf88 flavour pcisf controller 0 pfnum 0 sfnum 88 external false splittable false
       function:
         hw_addr 00:00:00:00:88:88 state active opstate attached
+
+.. _mlx5_sd_bonding:
+
+Socket Direct bonding
+=====================
+
+Socket Direct (SD), see Documentation/networking/multi-pf-netdev.rst, exposes
+one uplink netdev per physical port. Secondary functions share their primary
+function's uplink; they do not expose additional uplink netdevs for bonding.
+
+To offload a bond, put every function of the NIC into switchdev mode, keep
+eswitch port metadata enabled, and enslave all physical uplink netdevs of the
+same NIC to one bond. A port which is not part of an SD group can be bonded
+together with SD ports. The supported modes and hash policies are those of
+ordinary mlx5 LAG: active-backup, balance-xor and 802.3ad. Partial-port
+bonds, bonds spanning different NICs, and SD bonding in legacy mode are not
+offloaded.
+
+Independent SD groups each have a shared FDB. Bond activation combines these
+into one shared FDB across the NIC. The uplink representors are the bond
+members. The non-uplink Ethernet representors stay registered throughout
+the transition. RDMA devices are removed and registered again against the
+new FDB scope.
+
+MultiPort E-Switch mode (the ``esw_multiport`` devlink parameter, see
+Documentation/networking/devlink/mlx5.rst) and physical-port bond offload
+are mutually exclusive.
+
+TC rules which were offloaded before a bond is created or removed are not
+moved to the new FDB and may stop matching. The driver logs a warning when it
+finds such rules. Configure the bond before installing TC offloads, or delete
+the rules and add them again after the change.
+
+Removing a bond member or unbinding a participating PF dismantles the
+physical-port hardware LAG and restores independent FDBs for the remaining
+complete SD groups. PF unbind performs this teardown before removing the
+uplink netdev or SD group membership. Functions in an incomplete SD group
+follow the normal SD teardown path. Bond activation failure also restores
+the independent groups.
+
+If the FDB of a group cannot be restored, the driver logs the failure,
+removes the VF and SF representors of that group and registers one RDMA
+device per function. A group which no longer meets the shared FDB
+requirements is not restored.

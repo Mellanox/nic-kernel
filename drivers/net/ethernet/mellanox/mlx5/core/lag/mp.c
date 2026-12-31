@@ -11,7 +11,7 @@
 
 static bool __mlx5_lag_is_multipath(struct mlx5_lag *ldev)
 {
-	return ldev->mode == MLX5_LAG_MODE_MULTIPATH;
+	return READ_ONCE(ldev->mode) == MLX5_LAG_MODE_MULTIPATH;
 }
 
 #define MLX5_LAG_MULTIPATH_OFFLOADS_SUPPORTED_PORTS 2
@@ -39,9 +39,15 @@ static bool mlx5_lag_multipath_check_prereq(struct mlx5_lag *ldev)
 
 bool mlx5_lag_is_multipath(struct mlx5_core_dev *dev)
 {
-	struct mlx5_lag *ldev = mlx5_lag_dev(dev);
+	struct mlx5_lag *ldev;
+	bool res;
 
-	return ldev && __mlx5_lag_is_multipath(ldev);
+	rcu_read_lock();
+	ldev = mlx5_lag_dev_rcu(dev);
+	res = ldev && __mlx5_lag_is_multipath(ldev);
+	rcu_read_unlock();
+
+	return res;
 }
 
 /**
@@ -136,7 +142,7 @@ mlx5_lag_get_next_fib_dev(struct mlx5_lag *ldev,
 			  struct net_device *current_dev)
 {
 	struct net_device *fib_dev;
-	int i, ldev_idx, nhs;
+	int i, nhs;
 
 	nhs = fib_info_num_path(fi);
 	i = 0;
@@ -151,9 +157,8 @@ mlx5_lag_get_next_fib_dev(struct mlx5_lag *ldev,
 	}
 	for (; i < nhs; i++) {
 		fib_dev = fib_info_nh(fi, i)->fib_nh_dev;
-		ldev_idx = mlx5_lag_dev_get_netdev_idx(ldev, fib_dev);
-		if (ldev_idx >= 0)
-			return mlx5_lag_fn(ldev, ldev_idx)->netdev;
+		if (mlx5_lag_dev_get_netdev_idx(ldev, fib_dev) >= 0)
+			return fib_dev;
 	}
 
 	return NULL;

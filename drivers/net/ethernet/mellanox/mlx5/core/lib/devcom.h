@@ -45,6 +45,9 @@ mlx5_devcom_register_component(struct mlx5_devcom_dev *devc,
 			       mlx5_devcom_event_handler_t handler,
 			       void *data);
 void mlx5_devcom_unregister_component(struct mlx5_devcom_comp_dev *devcom);
+struct mlx5_devcom_comp_dev *
+mlx5_devcom_comp_dev_get(struct mlx5_devcom_comp_dev *devcom);
+void mlx5_devcom_comp_dev_put(struct mlx5_devcom_comp_dev *devcom);
 
 #define DEVCOM_CANT_FAIL (INT_MAX)
 
@@ -55,6 +58,7 @@ int mlx5_devcom_send_event(struct mlx5_devcom_comp_dev *devcom,
 			   int event, int rollback_event,
 			   void *event_data);
 int mlx5_devcom_comp_get_size(struct mlx5_devcom_comp_dev *devcom);
+int mlx5_devcom_comp_get_index(struct mlx5_devcom_comp_dev *devcom);
 
 void mlx5_devcom_comp_set_ready(struct mlx5_devcom_comp_dev *devcom, bool ready);
 bool mlx5_devcom_comp_is_ready(struct mlx5_devcom_comp_dev *devcom);
@@ -83,5 +87,7 @@ void mlx5_devcom_comp_read_lock(struct mlx5_devcom_comp_dev *devcom);
 void mlx5_devcom_comp_read_unlock(struct mlx5_devcom_comp_dev *devcom);
 int mlx5_devcom_comp_trylock(struct mlx5_devcom_comp_dev *devcom);
 void mlx5_devcom_comp_assert_locked(struct mlx5_devcom_comp_dev *devcom);
+void mlx5_devcom_comp_downgrade(struct mlx5_devcom_comp_dev *devcom);
+void mlx5_devcom_comp_assert_read_held(struct mlx5_devcom_comp_dev *devcom);
 
 #endif /* __LIB_MLX5_DEVCOM_H__ */

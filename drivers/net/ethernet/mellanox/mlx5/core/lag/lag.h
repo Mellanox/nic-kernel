@@ -63,6 +63,7 @@ struct lag_fn {
 	struct mlx5_flow_table   *lag_demux_ft;
 	struct mlx5_flow_group   *lag_demux_fg;
 	struct xarray		  lag_demux_rules;
+	struct rcu_head		  rcu;
 };
 
 /* Used for collection of netdev event info. */
@@ -79,6 +80,9 @@ struct lag_tracker {
  * It serves both its phys functions.
  */
 struct mlx5_lag {
+	/* Set under ldev->lock, or under RTNL by multipath. The query helpers
+	 * hold neither of them and read it with READ_ONCE().
+	 */
 	enum mlx5_lag_mode        mode;
 	unsigned long		  mode_flags;
 	unsigned long		  state_flags;
@@ -86,7 +90,6 @@ struct mlx5_lag {
 	u8			  max_fns;
 	u8			  buckets;
 	bool			  virt_lag;
-	int			  mode_changes_in_progress;
 	u8			  *v2p_map;
 	struct kref               ref;
 	struct xarray             fns;
@@ -94,6 +97,7 @@ struct mlx5_lag {
 	struct workqueue_struct   *wq;
 	struct delayed_work       bond_work;
 	struct work_struct        speed_update_work;
+	struct work_struct        sd_activate_work;
 	struct notifier_block     nb;
 	possible_net_t net;
 	struct lag_mp             lag_mp;
@@ -101,12 +105,28 @@ struct mlx5_lag {
 	/* Protect lag fields/state changes */
 	struct mutex		  lock;
 	struct lag_mpesw	  lag_mpesw;
+	struct rcu_head		  rcu;
 };
 
+/* dev->priv.lag is set and cleared with the HCA devcom component lock held
+ * for write and, for an ldev which is already in use, under ldev->lock.
+ *
+ * mlx5_lag_dev() is for a caller which holds one of them, or which otherwise
+ * knows that the device can't leave its ldev meanwhile. The callers don't
+ * have one lock in common, so there is no lockdep condition to check here.
+ * Anyone else uses mlx5_lag_dev_rcu() under rcu_read_lock() and doesn't sleep
+ * with the result.
+ */
 static inline struct mlx5_lag *
 mlx5_lag_dev(struct mlx5_core_dev *dev)
 {
-	return dev->priv.lag;
+	return rcu_dereference_protected(dev->priv.lag, true);
+}
+
+static inline struct mlx5_lag *
+mlx5_lag_dev_rcu(struct mlx5_core_dev *dev)
+{
+	return rcu_dereference(dev->priv.lag);
 }
 
 static inline struct lag_fn *
@@ -123,18 +143,27 @@ static inline int mlx5_lag_xa_to_dev_idx(struct mlx5_lag *ldev, int xa_idx)
 	return fn ? mlx5_get_dev_index(fn->dev) : -ENOENT;
 }
 
-/* Find lag_fn by device index (reverse lookup from mlx5_get_dev_index) */
+/* Find a physical port by its native index, excluding SD secondaries. */
 static inline struct lag_fn *
-mlx5_lag_fn_by_dev_idx(struct mlx5_lag *ldev, int dev_idx)
+mlx5_lag_port_by_dev_idx(struct mlx5_lag *ldev, int dev_idx)
 {
 	struct lag_fn *fn;
 	unsigned long idx;
 
-	xa_for_each(&ldev->fns, idx, fn) {
+	xa_for_each_marked(&ldev->fns, idx, fn, MLX5_LAG_XA_MARK_PORT) {
 		if (mlx5_get_dev_index(fn->dev) == dev_idx)
 			return fn;
 	}
 	return NULL;
+}
+
+/* The SD group of a function. A primary gets it when its group joins the
+ * ldev and loses it when the group leaves, under ldev->lock and the HCA
+ * devcom component. A reader which holds neither of them uses this helper.
+ */
+static inline u32 mlx5_lag_fn_group_id(const struct lag_fn *fn)
+{
+	return READ_ONCE(fn->group_id);
 }
 
 /* Find lag_fn by mlx5_core_dev pointer */
@@ -145,7 +174,7 @@ mlx5_lag_fn_by_dev(struct mlx5_lag *ldev, struct mlx5_core_dev *dev)
 	unsigned long idx;
 
 	xa_for_each(&ldev->fns, idx, fn) {
-		if (fn->dev == dev)
+		if (READ_ONCE(fn->dev) == dev)
 			return fn;
 	}
 	return NULL;
@@ -156,7 +185,7 @@ __mlx5_lag_is_sd(struct mlx5_lag *ldev, struct mlx5_core_dev *dev)
 {
 	struct lag_fn *fn = mlx5_lag_fn_by_dev(ldev, dev);
 
-	return fn && fn->group_id != 0;
+	return fn && mlx5_lag_fn_group_id(fn) != 0;
 }
 
 static inline bool
@@ -170,7 +199,7 @@ __mlx5_lag_dev_is_port(struct mlx5_lag *ldev, struct mlx5_core_dev *dev)
 static inline bool
 __mlx5_lag_is_active(struct mlx5_lag *ldev)
 {
-	return ldev->mode != MLX5_LAG_MODE_NONE;
+	return READ_ONCE(ldev->mode) != MLX5_LAG_MODE_NONE;
 }
 
 static inline bool
@@ -180,6 +209,8 @@ mlx5_lag_is_ready(struct mlx5_lag *ldev)
 }
 
 #ifdef CONFIG_MLX5_ESWITCH
+int mlx5_lag_sd_bond_create(struct mlx5_lag *ldev, struct lag_tracker *tracker);
+void mlx5_lag_sd_bond_destroy(struct mlx5_lag *ldev);
 int mlx5_lag_shared_fdb_create(struct mlx5_lag *ldev,
 			       struct lag_tracker *tracker,
 			       enum mlx5_lag_mode mode,
@@ -189,9 +220,16 @@ int mlx5_lag_create_vport_lag(struct mlx5_lag *ldev, u32 group_id);
 int mlx5_lag_destroy_vport_lag(struct mlx5_lag *ldev, u32 group_id);
 int mlx5_lag_create_single_fdb(struct mlx5_lag *ldev);
 void mlx5_lag_destroy_single_fdb(struct mlx5_lag *ldev);
-bool mlx5_lag_shared_fdb_supported(struct mlx5_lag *ldev);
 bool mlx5_lag_shared_fdb_supported_filter(struct mlx5_lag *ldev, u32 filter);
 #else
+static inline int mlx5_lag_sd_bond_create(struct mlx5_lag *ldev,
+					  struct lag_tracker *tracker)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline void mlx5_lag_sd_bond_destroy(struct mlx5_lag *ldev) {}
+
 static inline int mlx5_lag_shared_fdb_create(struct mlx5_lag *ldev,
 					     struct lag_tracker *tracker,
 					     enum mlx5_lag_mode mode,
@@ -221,7 +259,8 @@ static inline int mlx5_lag_create_single_fdb(struct mlx5_lag *ldev)
 }
 
 static inline void mlx5_lag_destroy_single_fdb(struct mlx5_lag *ldev) {}
-static inline bool mlx5_lag_shared_fdb_supported(struct mlx5_lag *ldev)
+static inline bool mlx5_lag_shared_fdb_supported_filter(struct mlx5_lag *ldev,
+							u32 filter)
 {
 	return false;
 }
@@ -230,6 +269,8 @@ bool mlx5_lag_check_prereq(struct mlx5_lag *ldev);
 void mlx5_virt_lag_mark_master(struct mlx5_lag *ldev);
 void mlx5_lag_clear_master(struct mlx5_lag *ldev);
 bool mlx5_lag_is_sd(struct mlx5_core_dev *dev);
+bool mlx5_lag_is_sd_fdb_only(struct mlx5_core_dev *dev);
+bool mlx5_lag_has_sd_group(struct mlx5_lag *ldev);
 bool mlx5_lag_is_sw_managed(struct mlx5_core_dev *dev);
 int mlx5_lag_demux_init(struct mlx5_core_dev *dev,
 			struct mlx5_flow_table_attr *ft_attr);
@@ -266,14 +307,44 @@ struct mlx5_devcom_comp_dev *mlx5_lag_get_devcom_comp(struct mlx5_lag *ldev);
 #ifdef CONFIG_MLX5_ESWITCH
 void mlx5_lag_set_vports_agg_speed(struct mlx5_lag *ldev);
 void mlx5_lag_reset_vports_speed(struct mlx5_lag *ldev);
+struct mlx5_devcom_comp_dev *
+mlx5_lag_sd_get_hca_comp(struct mlx5_core_dev *dev);
+void mlx5_lag_sd_activate(struct mlx5_core_dev *primary);
+void mlx5_lag_sd_activate_work(struct work_struct *work);
+void mlx5_lag_sd_join(struct mlx5_core_dev *dev, u32 group_id);
+void mlx5_lag_sd_leave(struct mlx5_core_dev *dev);
+int mlx5_lag_sd_fdb_active_get(struct mlx5_core_dev *dev, bool *active);
+void mlx5_lag_sd_devcoms_lock(struct mlx5_lag *ldev);
+void mlx5_lag_sd_devcoms_unlock(struct mlx5_lag *ldev);
 #else
 static inline void mlx5_lag_set_vports_agg_speed(struct mlx5_lag *ldev) {}
 static inline void mlx5_lag_reset_vports_speed(struct mlx5_lag *ldev) {}
+static inline struct mlx5_devcom_comp_dev *
+mlx5_lag_sd_get_hca_comp(struct mlx5_core_dev *dev)
+{
+	return dev->priv.hca_devcom_comp;
+}
+
+static inline void mlx5_lag_sd_activate(struct mlx5_core_dev *primary) {}
+static inline void mlx5_lag_sd_activate_work(struct work_struct *work) {}
+static inline void mlx5_lag_sd_join(struct mlx5_core_dev *dev,
+				    u32 group_id) {}
+static inline void mlx5_lag_sd_leave(struct mlx5_core_dev *dev) {}
+static inline int mlx5_lag_sd_fdb_active_get(struct mlx5_core_dev *dev,
+					     bool *active)
+{
+	*active = false;
+	return mlx5_lag_dev(dev) ? 0 : -EINVAL;
+}
+
+static inline void mlx5_lag_sd_devcoms_lock(struct mlx5_lag *ldev) {}
+static inline void mlx5_lag_sd_devcoms_unlock(struct mlx5_lag *ldev) {}
 #endif
 
 static inline bool mlx5_virt_lag_nonmember(struct mlx5_core_dev *dev)
 {
-	return mlx5_virt_lag_is_supported(dev) && !mlx5_lag_dev(dev);
+	return mlx5_virt_lag_is_supported(dev) &&
+	       !rcu_access_pointer(dev->priv.lag);
 }
 
 static inline bool mlx5_lag_is_supported(struct mlx5_core_dev *dev)
@@ -296,6 +367,32 @@ static inline bool mlx5_lag_is_supported(struct mlx5_core_dev *dev)
 	for (int tmp = start_index; \
 	     tmp = mlx5_get_next_lag_func(ldev, tmp, filter), \
 	     i = tmp, tmp < (ldev)->max_fns; tmp++)
+
+/* Whether a function is in the view which a filter selects. */
+static inline bool mlx5_lag_fn_match(struct mlx5_lag *ldev, struct lag_fn *fn,
+				     unsigned long idx, u32 filter)
+{
+	if (!READ_ONCE(fn->dev))
+		return false;
+	if (filter == MLX5_LAG_FILTER_PORTS)
+		return xa_get_mark(&ldev->fns, idx, MLX5_LAG_XA_MARK_PORT);
+	return filter == MLX5_LAG_FILTER_ALL ||
+	       filter == mlx5_lag_fn_group_id(fn);
+}
+
+/* Walk the functions themselves instead of their indices. A walker which
+ * holds neither ldev->lock nor the HCA devcom component lock, only the RCU
+ * read lock, and dereferences the functions has to use this one: a function
+ * can be removed under it, and looking an index up again may then return
+ * NULL. An index walk is still fine there as long as the result of
+ * mlx5_lag_fn() is checked for NULL.
+ */
+#define mlx5_lag_for_each_fn_start(fn, idx, start_index, ldev, filter) \
+	xa_for_each_start(&(ldev)->fns, idx, fn, start_index) \
+		for_each_if(mlx5_lag_fn_match(ldev, fn, idx, filter))
+
+#define mlx5_lag_for_each_fn(fn, idx, ldev, filter) \
+	mlx5_lag_for_each_fn_start(fn, idx, 0, ldev, filter)
 
 #define mlx5_lag_for_each_reverse(i, start_index, end_index, ldev, filter) \
 	for (int tmp = start_index, tmp1 = end_index; \

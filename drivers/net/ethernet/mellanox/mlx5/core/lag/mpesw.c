@@ -84,6 +84,8 @@ static void mlx5_mpesw_restore_sd_fdb(struct mlx5_lag *ldev)
 
 	mlx5_ldev_for_each(i, 0, ldev) {
 		fn = mlx5_lag_fn(ldev, i);
+		if (!fn->group_id)
+			continue;
 		err = mlx5_lag_shared_fdb_create(ldev, NULL, 0, fn->group_id);
 		if (err)
 			mlx5_core_warn(fn->dev,
@@ -104,19 +106,6 @@ static int mlx5_mpesw_teardown_sd_fdb(struct mlx5_lag *ldev)
 		mlx5_lag_shared_fdb_destroy(ldev, fn->group_id);
 	}
 	return 0;
-}
-
-static bool mlx5_lag_has_sd_group(struct mlx5_lag *ldev)
-{
-	struct lag_fn *fn;
-	int i;
-
-	mlx5_ldev_for_each(i, 0, ldev) {
-		fn = mlx5_lag_fn(ldev, i);
-		if (fn->group_id)
-			return true;
-	}
-	return false;
 }
 
 static bool mlx5_phys_mpesw_validate(struct mlx5_lag *ldev,
@@ -219,30 +208,6 @@ void mlx5_lag_disable_mpesw(struct mlx5_lag *ldev)
 		mlx5_lag_clear_master(ldev);
 }
 
-void mlx5_mpesw_sd_devcoms_lock(struct mlx5_lag *ldev)
-{
-	struct mlx5_devcom_comp_dev *sd_devcom;
-	int i;
-
-	mlx5_ldev_for_each(i, 0, ldev) {
-		sd_devcom = mlx5_sd_get_devcom(mlx5_lag_fn(ldev, i)->dev);
-		if (sd_devcom)
-			mlx5_devcom_comp_lock(sd_devcom);
-	}
-}
-
-void mlx5_mpesw_sd_devcoms_unlock(struct mlx5_lag *ldev)
-{
-	struct mlx5_devcom_comp_dev *sd_devcom;
-	int i;
-
-	mlx5_ldev_for_each_reverse(i, ldev->max_fns, 0, ldev) {
-		sd_devcom = mlx5_sd_get_devcom(mlx5_lag_fn(ldev, i)->dev);
-		if (sd_devcom)
-			mlx5_devcom_comp_unlock(sd_devcom);
-	}
-}
-
 static void mlx5_mpesw_work(struct work_struct *work)
 {
 	struct mlx5_mpesw_work_st *mpesww = container_of(work, struct mlx5_mpesw_work_st, work);
@@ -256,20 +221,14 @@ static void mlx5_mpesw_work(struct work_struct *work)
 	}
 
 	mlx5_devcom_comp_lock(devcom);
-	mlx5_mpesw_sd_devcoms_lock(ldev);
+	mlx5_lag_sd_devcoms_lock(ldev);
 	mutex_lock(&ldev->lock);
-	if (ldev->mode_changes_in_progress) {
-		mpesww->result = -EAGAIN;
-		goto unlock;
-	}
-
 	if (mpesww->op == MLX5_MPESW_OP_ENABLE)
 		mpesww->result = mlx5_lag_enable_mpesw(ldev);
 	else if (mpesww->op == MLX5_MPESW_OP_DISABLE)
 		mlx5_lag_disable_mpesw(ldev);
-unlock:
 	mutex_unlock(&ldev->lock);
-	mlx5_mpesw_sd_devcoms_unlock(ldev);
+	mlx5_lag_sd_devcoms_unlock(ldev);
 	mlx5_devcom_comp_unlock(devcom);
 complete:
 	complete(&mpesww->comp);
@@ -320,12 +279,17 @@ int mlx5_lag_mpesw_do_mirred(struct mlx5_core_dev *mdev,
 			     struct net_device *out_dev,
 			     struct netlink_ext_ack *extack)
 {
-	struct mlx5_lag *ldev = mlx5_lag_dev(mdev);
+	struct mlx5_lag *ldev;
+	bool mpesw;
 
-	if (!netif_is_bond_master(out_dev) || !ldev)
+	if (!netif_is_bond_master(out_dev))
 		return 0;
 
-	if (ldev->mode != MLX5_LAG_MODE_MPESW)
+	rcu_read_lock();
+	ldev = mlx5_lag_dev_rcu(mdev);
+	mpesw = ldev && READ_ONCE(ldev->mode) == MLX5_LAG_MODE_MPESW;
+	rcu_read_unlock();
+	if (!mpesw)
 		return 0;
 
 	NL_SET_ERR_MSG_MOD(extack, "can't forward to bond in mpesw mode");
@@ -334,10 +298,16 @@ int mlx5_lag_mpesw_do_mirred(struct mlx5_core_dev *mdev,
 
 bool mlx5_lag_is_mpesw(struct mlx5_core_dev *dev)
 {
-	struct mlx5_lag *ldev = mlx5_lag_dev(dev);
+	struct mlx5_lag *ldev;
+	bool res;
 
-	return ldev && ldev->mode == MLX5_LAG_MODE_MPESW &&
-	       (ldev->virt_lag || __mlx5_lag_dev_is_port(ldev, dev));
+	rcu_read_lock();
+	ldev = mlx5_lag_dev_rcu(dev);
+	res = ldev && READ_ONCE(ldev->mode) == MLX5_LAG_MODE_MPESW &&
+	      (ldev->virt_lag || __mlx5_lag_dev_is_port(ldev, dev));
+	rcu_read_unlock();
+
+	return res;
 }
 EXPORT_SYMBOL(mlx5_lag_is_mpesw);
 
@@ -345,16 +315,18 @@ void mlx5_mpesw_speed_update_work(struct work_struct *work)
 {
 	struct mlx5_lag *ldev = container_of(work, struct mlx5_lag,
 					     speed_update_work);
+	struct mlx5_devcom_comp_dev *devcom;
 
+	devcom = mlx5_lag_get_devcom_comp(ldev);
+	if (!devcom)
+		return;
+
+	mlx5_devcom_comp_lock(devcom);
 	mutex_lock(&ldev->lock);
-	if (ldev->mode == MLX5_LAG_MODE_MPESW) {
-		if (ldev->mode_changes_in_progress)
-			queue_work(ldev->wq, &ldev->speed_update_work);
-		else
-			mlx5_lag_set_vports_agg_speed(ldev);
-	}
-
+	if (ldev->mode == MLX5_LAG_MODE_MPESW)
+		mlx5_lag_set_vports_agg_speed(ldev);
 	mutex_unlock(&ldev->lock);
+	mlx5_devcom_comp_unlock(devcom);
 }
 
 int mlx5_lag_mpesw_port_change_event(struct notifier_block *nb,
@@ -365,9 +337,10 @@ int mlx5_lag_mpesw_port_change_event(struct notifier_block *nb,
 						 struct lag_fn,
 						 port_change_nb);
 	struct mlx5_core_dev *dev = lag_fn->dev;
-	struct mlx5_lag *ldev = dev->priv.lag;
 	struct mlx5_eqe *eqe = data;
+	struct mlx5_lag *ldev;
 
+	ldev = mlx5_lag_dev(dev);
 	if (!ldev)
 		return NOTIFY_DONE;
 
